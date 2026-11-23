@@ -188,6 +188,7 @@ extern "C" {
     fn pango_layout_set_text(layout: *mut GObject, text: *const std::ffi::c_char, length: i32);
     fn pango_layout_get_size(layout: *mut GObject, width: *mut i32, height: *mut i32);
     fn pango_layout_set_width(layout: *mut GObject, width: i32);
+    fn pango_layout_set_ellipsize(layout: *mut GObject, ellipsize: i32);
     fn pango_layout_set_wrap(layout: *mut GObject, wrap: i32);
     fn pango_layout_set_alignment(layout: *mut GObject, alignment: i32);
     fn pango_layout_get_baseline(layout: *mut GObject) -> i32;
@@ -268,6 +269,24 @@ pub(super) fn label(
         let top = baseline - f64::from(pango_layout_get_baseline(layout.as_ptr())) / PANGO_SCALE;
         cr.set_source_rgb(color.0, color.1, color.2);
         cr.move_to(left, top);
+        pango_cairo_show_layout(cr.to_raw_none(), layout.as_ptr());
+    }
+}
+
+pub(super) fn carousel_title(
+    cr: &Context,
+    title: &str,
+    (x, baseline): (f64, f64),
+    width: f64,
+    alpha: f64,
+) {
+    let layout = text_layout(cr, title, 46.0, 350);
+    unsafe {
+        pango_layout_set_width(layout.as_ptr(), (width * PANGO_SCALE) as i32);
+        pango_layout_set_ellipsize(layout.as_ptr(), 3); // PANGO_ELLIPSIZE_END
+        let top = baseline - f64::from(pango_layout_get_baseline(layout.as_ptr())) / PANGO_SCALE;
+        cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+        cr.move_to(x, top);
         pango_cairo_show_layout(cr.to_raw_none(), layout.as_ptr());
     }
 }

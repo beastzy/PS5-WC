@@ -28,7 +28,8 @@ To render a dashboard screenshot without opening a Wayland session:
 ./start --render-home /tmp/ps5-wc.png games
 ```
 
-The accepted views are `welcome`, `games`, `apps`, `settings`, and
-`control`. Demo captures live under `docs/media/`. The compositor loads
+The accepted views are `welcome`, `games`, `apps`, `settings`, `control`,
+`hub`, `collections`, `gallery`, `welcome-hub`, and `displays`. Demo captures
+live under `docs/media/`. The compositor loads
 its bundled art and sound from `assets/`; keep user settings and captured
 screens outside committed media unless they are intentionally part of a demo.

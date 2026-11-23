@@ -121,12 +121,138 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     pub(crate) fn apply_home_action(&mut self, action: HomeAction) {
         match action {
             HomeAction::None => {}
+            HomeAction::OpenDisplays => {
+                let displays = self.console_displays();
+                self.home.display_page(displays);
+            }
+            HomeAction::PreviewDisplay(name, mode) => self.preview_console_display(&name, mode),
+            HomeAction::FinishDisplay(keep) => self.finish_console_display(keep),
+            HomeAction::SetVrr(name, enabled) => self.set_console_vrr(&name, enabled),
+            HomeAction::Recording(action) => {
+                if self.home.launch.is_none() {
+                    if self.home.control_open() {
+                        self.toggle_console_control();
+                    }
+                    let group = self
+                        .focused_console_game()
+                        .map_or_else(|| "Desktop".into(), |game| format!("Steam-{}", game.app_id));
+                    self.capture.recording.toggle(action, group);
+                }
+            }
+            HomeAction::PlayCapture(path) => {
+                if self.home.control_open() {
+                    self.toggle_console_control();
+                }
+                self.show_console_home();
+                let socket = self.home.root.join(format!(
+                    "state/media-{}.sock",
+                    chrono::Local::now()
+                        .timestamp_nanos_opt()
+                        .unwrap_or_default()
+                ));
+                self.pending_media_socket = Some(socket.clone());
+                self.pending_media_home = false;
+                self.apply_home_action(HomeAction::Command {
+                    program: "mpv".into(),
+                    arguments: vec![
+                        "--fullscreen".into(),
+                        "--vo=gpu".into(),
+                        "--gpu-api=opengl".into(),
+                        "--gpu-context=wayland".into(),
+                        "--hwdec=auto-safe".into(),
+                        "--profile=fast".into(),
+                        format!(
+                            "--input-conf={}",
+                            self.home.root.join("assets/ui/media-player.conf").display()
+                        ),
+                        "--force-window=yes".into(),
+                        "--keep-open=no".into(),
+                        "--title=PS5-WC Media Player".into(),
+                        format!("--input-ipc-server={}", socket.display()),
+                        "--".into(),
+                        path.to_string_lossy().into_owned(),
+                    ],
+                    hide_home: false,
+                });
+            }
+            HomeAction::SteamPage(uri) => {
+                if self.home.control_open() {
+                    self.toggle_console_control();
+                }
+                self.steam_ui_requested = true;
+                self.apply_home_action(HomeAction::Command {
+                    program: "steam".into(),
+                    arguments: vec![uri],
+                    hide_home: true,
+                });
+                let existing = self
+                    .space
+                    .elements()
+                    .find(|window| {
+                        window.wl_surface().is_some_and(|surface| {
+                            crate::window::Identity::read(window, &surface, &self.display_handle)
+                                .is_steam_ui()
+                        })
+                    })
+                    .cloned();
+                if let Some(window) = existing {
+                    self.focus_game_or_app(window);
+                }
+            }
+            HomeAction::Suspend => {
+                self.suspend_return = self.control_return.clone().or_else(|| {
+                    self.seat
+                        .get_keyboard()
+                        .and_then(|keyboard| keyboard.current_focus())
+                        .and_then(|focus| match focus {
+                            KeyboardFocusTarget::Window(window) => self
+                                .space
+                                .elements()
+                                .find(|element| element.0 == window)
+                                .cloned(),
+                            _ => None,
+                        })
+                });
+                self.show_console_home();
+                let (send, receive) = smithay::reexports::calloop::channel::channel();
+                if self
+                    .handle
+                    .insert_source(receive, |event, _, state| {
+                        if let smithay::reexports::calloop::channel::Event::Msg(error) = event {
+                            state.suspend_return = None;
+                            state.home.show_error(error);
+                        }
+                    })
+                    .is_ok()
+                {
+                    std::thread::spawn(move || {
+                        match Command::new("systemctl").arg("suspend").output() {
+                            Ok(output) if output.status.success() => (),
+                            Ok(output) => {
+                                let _ = send.send(format!(
+                                    "Could not suspend: {}",
+                                    String::from_utf8_lossy(&output.stderr).trim()
+                                ));
+                            }
+                            Err(error) => {
+                                let _ = send.send(format!("Could not suspend: {error}"));
+                            }
+                        }
+                    });
+                } else {
+                    self.suspend_return = None;
+                    self.home
+                        .show_error("Could not register the suspend request.".into());
+                }
+            }
             HomeAction::LaunchApp(id) => {
+                self.last_pointer_motion = None;
                 if let Err(error) = self.open_console_app(&id) {
                     self.home.show_error(format!("Could not open {id}: {error}"));
                 }
             }
             HomeAction::LaunchGame { id, title, art } => {
+                self.last_pointer_motion = None;
                 if let Some(window) = self.console_games.iter()
                     .find(|game| game.app_id == id && self.console_window_ready(&game.window))
                     .map(|game| game.window.clone())
@@ -261,7 +387,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 
     fn is_parked_game(&self, window: &WindowElement) -> bool {
-        self.console_games.iter().any(|game| game.window == *window && game.session.mode != Mode::Playing)
+        if window
+            .0
+            .user_data()
+            .get::<crate::apps::MediaWindow>()
+            .is_some()
+        {
+            return true;
+        }
+        self.console_games
+            .iter()
+            .any(|game| game.window == *window && game.session.mode != Mode::Playing)
     }
 
     pub(crate) fn launching_console_window(&self) -> Option<&WindowElement> {
@@ -318,6 +454,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
         self.control_return = None;
+        if self.pending_media_socket.is_some() {
+            self.pending_media_home = true;
+        }
         self.steam_ui_requested = false;
         if let Some(steam) = &self.steam {
             steam.cancel_play();
@@ -325,7 +464,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if self.space.elements().any(|window| window.0.user_data().get::<RedWindow>().is_some()) {
             self.home.pause_red();
         }
+        for window in self.space.elements().filter(|window| !window.hidden()) {
+            if let Some(player) = window.0.user_data().get::<crate::apps::MediaWindow>() {
+                player.pause(true);
+                window.set_hidden(true);
+            }
+        }
         self.home.show();
+        if let Some(output) = self.space.outputs().next().cloned() {
+            let vrr = crate::display_settings::saved(&self.home.root, &output.name())
+                .is_some_and(|(_, _, _, enabled)| enabled);
+            self.backend_data.game_preset(&output, 0, vrr);
+        }
         self.clear_console_client_focus();
         for game in &mut self.console_games {
             if game.session.mode == Mode::Playing {
@@ -356,6 +506,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 
     pub(crate) fn console_window_gone(&mut self, window: &WindowElement) {
+        if let Some(player) = window.0.user_data().get::<crate::apps::MediaWindow>() {
+            let _ = std::fs::remove_file(&player.socket);
+        }
         if let Some(index) = self.switcher_windows.iter().position(|item| item == window) {
             self.switcher_windows.remove(index);
             self.home.remove_switcher_row(index);
@@ -449,6 +602,24 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             return;
         }
+        if identity.label() == "PS5-WC Media Player"
+            || identity.matches_desktop("mpv.desktop", Some("mpv"))
+        {
+            if let Some(socket) = self.pending_media_socket.take() {
+                window
+                    .0
+                    .user_data()
+                    .insert_if_missing(|| crate::apps::MediaWindow { socket });
+            }
+        }
+        if self.pending_media_home {
+            if let Some(player) = window.0.user_data().get::<crate::apps::MediaWindow>() {
+                player.pause(true);
+                window.set_hidden(true);
+                window.0.user_data().insert_if_missing(Shown::default);
+                return;
+            }
+        }
         if identity.matches_desktop(RED_DESKTOP, Some("red")) {
             window.0.user_data().insert_if_missing(|| RedWindow);
         }
@@ -488,6 +659,21 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 
     pub(crate) fn focus_game_or_app(&mut self, window: WindowElement) {
+        if window.hidden() {
+            if let Some(player) = window.0.user_data().get::<crate::apps::MediaWindow>() {
+                player.pause(false);
+            }
+        }
+        if let Some(output) = self.space.outputs().next().cloned() {
+            let preset = self
+                .console_games
+                .iter()
+                .find(|game| game.window == window)
+                .map_or(0, |game| self.home.game_preset(&game.app_id));
+            let default_vrr = crate::display_settings::saved(&self.home.root, &output.name())
+                .is_some_and(|(_, _, _, vrr)| vrr);
+            self.backend_data.game_preset(&output, preset, default_vrr);
+        }
         self.focus_console_target(window, SCOUNTER.next_serial());
         self.sync_console_pointer_focus(false);
     }
@@ -573,6 +759,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     fn keyboard_key_to_action<B: InputBackend>(&mut self, evt: B::KeyboardKeyEvent) -> KeyAction {
         let keycode = evt.key_code();
         let state = evt.state();
+        if state == KeyState::Pressed && self.home.uses_keyboard() {
+            self.last_pointer_motion = None;
+        }
         debug!(?keycode, ?state, "key");
         let serial = SCOUNTER.next_serial();
         let time = Event::time_msec(&evt);
@@ -1010,6 +1199,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let output_geo = self.space.output_geometry(output).unwrap();
 
         let pos = evt.position_transformed(output_geo.size) + output_geo.loc.to_f64();
+        if pos != self.pointer.current_location() {
+            self.last_pointer_motion = Some(std::time::Instant::now());
+        }
         let serial = SCOUNTER.next_serial();
 
         let pointer = self.pointer.clone();
@@ -1252,6 +1444,10 @@ impl AnvilState<UdevData> {
     }
 
     fn on_pointer_move<B: InputBackend>(&mut self, _dh: &DisplayHandle, evt: B::PointerMotionEvent) {
+        let delta = evt.delta();
+        if delta.x != 0.0 || delta.y != 0.0 {
+            self.last_pointer_motion = Some(std::time::Instant::now());
+        }
         let mut pointer_location = self.pointer.current_location();
         let serial = SCOUNTER.next_serial();
 
@@ -1303,7 +1499,7 @@ impl AnvilState<UdevData> {
             return;
         }
 
-        pointer_location += evt.delta();
+        pointer_location += delta;
 
         // clamp to screen limits
         // this event is never generated by winit
@@ -1379,6 +1575,9 @@ impl AnvilState<UdevData> {
 
         // clamp to screen limits
         pointer_location = self.clamp_coords(pointer_location);
+        if pointer_location != self.pointer.current_location() {
+            self.last_pointer_motion = Some(std::time::Instant::now());
+        }
 
         let pointer = self.pointer.clone();
         let under = self.surface_under(pointer_location);

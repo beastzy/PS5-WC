@@ -158,7 +158,11 @@ impl Home {
                 cr.fill()?;
                 label(
                     cr,
-                    key,
+                    if *key == "Results" && self.overlay == super::Overlay::Hubs {
+                        "Save"
+                    } else {
+                        key
+                    },
                     (x + w / 2.0, y + 31.0),
                     17.0,
                     500,

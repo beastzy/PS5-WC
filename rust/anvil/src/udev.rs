@@ -201,6 +201,90 @@ impl Backend for UdevData {
         }
     }
 
+    fn set_output_mode(&mut self, output: &Output, mode: WlMode) -> Result<(), String> {
+        let id = output
+            .user_data()
+            .get::<UdevOutputId>()
+            .ok_or("Missing native output")?;
+        let surface = self
+            .backends
+            .get_mut(&id.device_id)
+            .and_then(|gpu| gpu.surfaces.get_mut(&id.crtc))
+            .ok_or("Display disconnected")?;
+        let native = surface
+            .modes
+            .iter()
+            .find(|native| WlMode::from(**native) == mode)
+            .copied()
+            .ok_or("Mode unavailable")?;
+        surface
+            .drm_output
+            .with_compositor(|compositor| compositor.use_mode(native))
+            .map_err(|error| format!("Could not change mode: {error:?}"))?;
+        surface.drm_output.reset_buffers();
+        surface.last_presentation_time = None;
+        Ok(())
+    }
+
+    fn output_vrr(&self, output: &Output) -> Option<bool> {
+        let id = output.user_data().get::<UdevOutputId>()?;
+        let surface = self.backends.get(&id.device_id)?.surfaces.get(&id.crtc)?;
+        surface.drm_output.with_compositor(|compositor| {
+            use smithay::backend::drm::VrrSupport;
+            let supported = compositor
+                .current_connectors()
+                .into_iter()
+                .any(|connector| {
+                    compositor
+                        .vrr_supported(connector)
+                        .is_ok_and(|support| support != VrrSupport::NotSupported)
+                });
+            supported.then(|| compositor.vrr_enabled())
+        })
+    }
+
+    fn set_output_vrr(&mut self, output: &Output, enabled: bool) -> Result<(), String> {
+        if self.output_vrr(output).is_none() {
+            return Err("The output does not support variable refresh rate.".into());
+        }
+        let id = output
+            .user_data()
+            .get::<UdevOutputId>()
+            .ok_or("Missing native output")?;
+        let surface = self
+            .backends
+            .get_mut(&id.device_id)
+            .and_then(|gpu| gpu.surfaces.get_mut(&id.crtc))
+            .ok_or("Display disconnected")?;
+        surface
+            .drm_output
+            .with_compositor(|compositor| compositor.use_vrr(enabled))
+            .map_err(|error| format!("Could not set VRR: {error:?}"))
+    }
+
+    fn game_preset(&mut self, output: &Output, preset: u8, default_vrr: bool) {
+        let enabled = match preset {
+            1 => true,
+            2 => false,
+            _ => default_vrr,
+        };
+        let _ = self.set_output_vrr(output, enabled);
+        if let Some(id) = output.user_data().get::<UdevOutputId>() {
+            if let Some(surface) = self
+                .backends
+                .get_mut(&id.device_id)
+                .and_then(|gpu| gpu.surfaces.get_mut(&id.crtc))
+            {
+                let disable =
+                    preset == 2 || std::env::var_os("ANVIL_DISABLE_DIRECT_SCANOUT").is_some();
+                if surface.disable_direct_scanout != disable {
+                    surface.disable_direct_scanout = disable;
+                    surface.drm_output.reset_buffers();
+                }
+            }
+        }
+    }
+
     fn early_import(&mut self, surface: &wl_surface::WlSurface) {
         if let Err(err) = self.gpus.early_import(self.primary_gpu, surface) {
             warn!("Early buffer import failed: {}", err);
@@ -337,6 +421,14 @@ pub fn run_udev() {
             SessionEvent::ActivateSession => {
                 data.controller_active = true;
                 data.home.set_audio_active(true);
+                data.handle.insert_idle(|state| {
+                    if let Some(window) =
+                        state.suspend_return.take().filter(|window| window.alive())
+                    {
+                        state.home.hide();
+                        state.focus_game_or_app(window);
+                    }
+                });
                 info!("resuming session");
 
                 if let Err(err) = libinput_context.resume() {
@@ -640,6 +732,7 @@ struct SurfaceData {
         DrmDeviceFd,
     >,
     disable_direct_scanout: bool,
+    modes: Vec<smithay::reexports::drm::control::Mode>,
     #[cfg(feature = "debug")]
     fps: fps_ticker::Fps,
     #[cfg(feature = "debug")]
@@ -936,12 +1029,21 @@ impl AnvilState<UdevData> {
                 );
             }
         } else {
-            let mode_id = connector
+            let saved = crate::display_settings::saved(&self.home.root, &output_name);
+            let preferred_id = connector
                 .modes()
                 .iter()
                 .position(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
                 .unwrap_or(0);
 
+            let mode_id = saved
+                .and_then(|(width, height, refresh, _)| {
+                    connector.modes().iter().position(|mode| {
+                        let mode = WlMode::from(*mode);
+                        mode.size.w == width && mode.size.h == height && mode.refresh == refresh
+                    })
+                })
+                .unwrap_or(preferred_id);
             let drm_mode = connector.modes()[mode_id];
             let wl_mode = WlMode::from(drm_mode);
 
@@ -963,7 +1065,10 @@ impl AnvilState<UdevData> {
                 .fold(0, |acc, o| acc + self.space.output_geometry(o).unwrap().size.w);
             let position = (x, 0).into();
 
-            output.set_preferred(wl_mode);
+            for mode in connector.modes() {
+                output.add_mode(WlMode::from(*mode));
+            }
+            output.set_preferred(WlMode::from(connector.modes()[preferred_id]));
             output.change_current_state(
                 Some(wl_mode),
                 None,
@@ -1029,6 +1134,9 @@ impl AnvilState<UdevData> {
 
             let dmabuf_feedback = drm_output.with_compositor(|compositor| {
                 compositor.set_debug_flags(self.backend_data.debug_flags);
+                if saved.is_some_and(|(_, _, _, vrr)| vrr) {
+                    let _ = compositor.use_vrr(true);
+                }
 
                 get_surface_dmabuf_feedback(
                     self.backend_data.primary_gpu,
@@ -1046,6 +1154,7 @@ impl AnvilState<UdevData> {
                 global: Some(global),
                 drm_output,
                 disable_direct_scanout,
+                modes: connector.modes().to_vec(),
                 #[cfg(feature = "debug")]
                 fps: fps_ticker::Fps::default(),
                 #[cfg(feature = "debug")]
@@ -1417,6 +1526,7 @@ impl AnvilState<UdevData> {
 
         self.pre_repaint(&output, frame_target);
         let animation_time = self.animation_time(frame_target);
+        let pointer_visible = self.pointer_recently_moved();
 
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
@@ -1432,12 +1542,6 @@ impl AnvilState<UdevData> {
 
         let start = Instant::now();
 
-        // TODO get scale from the rendersurface when supporting HiDPI
-        let frame = self
-            .backend_data
-            .pointer_image
-            .get_image(1 /*scale*/, self.clock.now().into());
-
         let primary_gpu = self.backend_data.primary_gpu;
         let render_node = surface.render_node.unwrap_or(primary_gpu);
         let mut renderer = if primary_gpu == render_node {
@@ -1450,28 +1554,32 @@ impl AnvilState<UdevData> {
         }
         .unwrap();
 
-        let pointer_images = &mut self.backend_data.pointer_images;
-        let pointer_image = pointer_images
-            .iter()
-            .find_map(|(image, texture)| {
-                if image == &frame {
-                    Some(texture.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| {
-                let buffer = MemoryRenderBuffer::from_slice(
-                    &frame.pixels_rgba,
-                    Fourcc::Argb8888,
-                    (frame.width as i32, frame.height as i32),
-                    1,
-                    Transform::Normal,
-                    None,
-                );
-                pointer_images.push((frame, buffer.clone()));
-                buffer
-            });
+        let pointer_image = pointer_visible.then(|| {
+            // TODO use the output scale for HiDPI cursors.
+            let frame = self.backend_data.pointer_image.get_image(1, self.clock.now().into());
+            let pointer_images = &mut self.backend_data.pointer_images;
+            pointer_images
+                .iter()
+                .find_map(|(image, texture)| {
+                    if image == &frame {
+                        Some(texture.clone())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| {
+                    let buffer = MemoryRenderBuffer::from_slice(
+                        &frame.pixels_rgba,
+                        Fourcc::Argb8888,
+                        (frame.width as i32, frame.height as i32),
+                        1,
+                        Transform::Normal,
+                        None,
+                    );
+                    pointer_images.push((frame, buffer.clone()));
+                    buffer
+                })
+        });
 
         let primary_output = self.space.outputs().next() == Some(&output);
         let home = self
@@ -1484,7 +1592,7 @@ impl AnvilState<UdevData> {
             &self.space,
             &output,
             self.pointer.current_location(),
-            &pointer_image,
+            pointer_image.as_ref(),
             &mut self.backend_data.pointer_element,
             &self.dnd_icon,
             &mut self.cursor_status,
@@ -1589,7 +1697,7 @@ fn render_surface<'a>(
     space: &Space<WindowElement>,
     output: &Output,
     pointer_location: Point<f64, Logical>,
-    pointer_image: &MemoryRenderBuffer,
+    pointer_image: Option<&MemoryRenderBuffer>,
     pointer_element: &mut PointerElement,
     dnd_icon: &Option<DndIcon>,
     cursor_status: &mut CursorImageStatus,
@@ -1620,8 +1728,9 @@ fn render_surface<'a>(
         };
         let cursor_pos = pointer_location - output_geometry.loc.to_f64();
 
-        // set cursor
-        pointer_element.set_buffer(pointer_image.clone());
+        if let Some(image) = pointer_image {
+            pointer_element.set_buffer(image.clone());
+        }
 
         // draw the cursor as relevant
         {
@@ -1634,7 +1743,11 @@ fn render_surface<'a>(
                 *cursor_status = CursorImageStatus::default_named();
             }
 
-            pointer_element.set_status(cursor_status.clone());
+            pointer_element.set_status(if pointer_image.is_some() {
+                cursor_status.clone()
+            } else {
+                CursorImageStatus::Hidden
+            });
         }
 
         custom_elements.extend(
@@ -1693,7 +1806,7 @@ fn render_surface<'a>(
         .drm_output
         .render_frame(renderer, &elements, clear_color, frame_mode)
         .map(|render_frame_result| {
-            if let Some(capture) = capture.filter(|capture| capture.pending.is_some()) {
+            if let Some(capture) = capture.filter(|capture| capture.needed()) {
                 if let Some(mode) = output.current_mode() {
                     use smithay::backend::renderer::{gles::GlesRenderbuffer, Bind, Offscreen};
                     let size = smithay::utils::Size::from((mode.size.w, mode.size.h));
@@ -1715,6 +1828,7 @@ fn render_surface<'a>(
                     })();
                     if let Err(error) = result {
                         capture.pending = None;
+                        capture.recording.cancel();
                         *capture_error = Some(error);
                     }
                 }

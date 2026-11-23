@@ -75,7 +75,7 @@ impl Home {
         if self.library.open {
             self.library_entries().get(self.library.selected)
         } else {
-            self.entries().get(self.selected())
+            self.carousel_entry(self.selected()).filter(|entry| !entry.id.is_empty())
         }
     }
 
@@ -112,10 +112,10 @@ impl Home {
             self.scene.invalidate_apps();
         }
         if !self.library.open {
-            let position = self.entries().iter().position(|entry| entry.id == id);
+            let position = (0..self.carousel_count()).find(|&index| self.carousel_entry(index).is_some_and(|entry| entry.id == id));
             self.set_selected(
                 position
-                    .unwrap_or_else(|| self.selected().min(self.entries().len().saturating_sub(1))),
+                    .unwrap_or_else(|| self.selected().min(self.carousel_count().saturating_sub(1))),
             );
         }
         self.carousel_motion = None;

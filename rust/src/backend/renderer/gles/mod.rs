@@ -1710,7 +1710,18 @@ impl Blit for GlesRenderer {
             GlesTargetInternal::Renderbuffer { ref fbo, .. } => unsafe {
                 self.gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, *fbo)
             },
-            _ => {} // Note: The only target missing is `Surface` and handled above
+            GlesTargetInternal::Surface { .. } => unsafe {
+                self.gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, 0)
+            },
+        }
+        // Memory exports leave the read buffer disabled. Select the source's
+        // color buffer explicitly before copying between framebuffers.
+        unsafe {
+            self.gl.ReadBuffer(if matches!(src_target.0, GlesTargetInternal::Surface { .. }) {
+                ffi::BACK
+            } else {
+                ffi::COLOR_ATTACHMENT0
+            });
         }
         match &dst_target.0 {
             GlesTargetInternal::Image { ref buf, .. } => unsafe {
@@ -1722,7 +1733,9 @@ impl Blit for GlesRenderer {
             GlesTargetInternal::Renderbuffer { ref fbo, .. } => unsafe {
                 self.gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, *fbo)
             },
-            _ => {} // Note: The only target missing is `Surface` and handled above
+            GlesTargetInternal::Surface { .. } => unsafe {
+                self.gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, 0)
+            },
         }
 
         let status = unsafe { self.gl.CheckFramebufferStatus(ffi::FRAMEBUFFER) };

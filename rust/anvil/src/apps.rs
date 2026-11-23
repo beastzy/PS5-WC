@@ -16,6 +16,26 @@ pub(crate) const RED_DESKTOP: &str = "com.ktechpit.red.desktop";
 
 pub(crate) struct RedWindow;
 
+#[derive(Debug)]
+pub(crate) struct MediaWindow {
+    pub(crate) socket: std::path::PathBuf,
+}
+impl MediaWindow {
+    pub(crate) fn pause(&self, paused: bool) {
+        let socket = self.socket.clone();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) {
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+                let _ = writeln!(
+                    stream,
+                    "{{\"command\":[\"set_property\",\"pause\",{paused}]}}"
+                );
+            }
+        });
+    }
+}
+
 impl<B: Backend> AnvilState<B> {
     pub(crate) fn open_console_app(&mut self, id: &str) -> Result<(), String> {
         let app = DesktopAppInfo::new(id).ok_or_else(|| format!("{id} is no longer installed."))?;

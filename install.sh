@@ -72,7 +72,7 @@ install_dependencies() {
                 run sudo pacman -S --needed --noconfirm base-devel curl ca-certificates \
                     wayland libxkbcommon systemd-libs libdrm libdisplay-info mesa libglvnd libinput seatd \
                     libevdev pixman sdl3 libsndfile cairo pango glib2 gtk3 gdk-pixbuf2 librsvg \
-                    xorg-xwayland python libpulse playerctl foot desktop-file-utils
+                    xorg-xwayland python libpulse playerctl foot desktop-file-utils ffmpeg mpv
                 return
                 ;;
             debian|ubuntu|linuxmint|pop)
@@ -82,7 +82,7 @@ install_dependencies() {
                     libgles-dev libinput-dev libseat-dev libevdev-dev libpixman-1-dev libsdl3-dev \
                     libsndfile1-dev libcairo2-dev libpango1.0-dev libglib2.0-dev libgtk-3-dev \
                     libgdk-pixbuf-2.0-dev \
-                    librsvg2-dev xwayland python3 pulseaudio-utils playerctl foot desktop-file-utils
+                    librsvg2-dev xwayland python3 pulseaudio-utils playerctl foot desktop-file-utils ffmpeg mpv
                 return
                 ;;
             fedora|nobara)
@@ -91,7 +91,7 @@ install_dependencies() {
                     libglvnd-devel libinput-devel libseat-devel libevdev-devel pixman-devel \
                     SDL3-devel libsndfile-devel cairo-devel pango-devel glib2-devel gtk3-devel \
                     gdk-pixbuf2-devel librsvg2-devel xorg-x11-server-Xwayland python3 \
-                    pulseaudio-utils playerctl foot desktop-file-utils
+                    pulseaudio-utils playerctl foot desktop-file-utils ffmpeg-free mpv
                 return
                 ;;
         esac

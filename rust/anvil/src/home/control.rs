@@ -167,15 +167,13 @@ impl Home {
         }
         if let Some(index) = (0..CONTROL.len()).find(|&i| layout.control_cell(i).contains(x, y)) {
             self.control = index;
-            self.control_card_focus = None;
+            self.control_music_focused = false;
             self.changed();
             return self.activate_control();
         }
-        if let Some(index) =
-            (0..2).find(|&i| self.has_card(i) && Self::activity_card(layout, i).contains(x, y))
-        {
-            self.control_card_focus = Some(index);
-            self.open_panel(Self::card_panel(index));
+        if self.services.media.is_some() && Self::music_card(layout).contains(x, y) {
+            self.control_music_focused = true;
+            self.open_panel(Panel::Music);
             return HomeAction::None;
         }
         HomeAction::ToggleControl
@@ -205,31 +203,21 @@ impl Home {
         } else {
             match sym {
                 Keysym::Escape => {
-                    if self.control_card_focus.take().is_some() {
-                        self.changed();
-                    } else {
+                    if !self.music_card_focused() {
                         return HomeAction::ToggleControl;
                     }
+                    self.control_music_focused = false;
                 }
-                Keysym::Up => self.control_card_focus = (0..2).find(|&index| self.has_card(index)),
-                Keysym::Down => self.control_card_focus = None,
-                Keysym::Left | Keysym::Right if self.control_card_focus.is_none() => {
+                Keysym::Up => self.control_music_focused = self.services.media.is_some(),
+                Keysym::Down => self.control_music_focused = false,
+                Keysym::Left | Keysym::Right if !self.music_card_focused() => {
                     let delta = if sym == Keysym::Left { -1 } else { 1 };
                     self.control = wrap(self.control, delta, CONTROL.len());
                     self.notice = None;
                 }
-                Keysym::Left | Keysym::Right => {
-                    let target = usize::from(sym == Keysym::Right);
-                    if self.has_card(target) {
-                        self.control_card_focus = Some(target);
-                    }
-                }
                 Keysym::Return | Keysym::KP_Enter | Keysym::space => {
-                    if let Some(index) = self
-                        .control_card_focus
-                        .filter(|&index| self.has_card(index))
-                    {
-                        self.open_panel(Self::card_panel(index));
+                    if self.music_card_focused() {
+                        self.open_panel(Panel::Music);
                     } else {
                         return self.activate_control();
                     }
@@ -267,7 +255,7 @@ impl Home {
         match index {
             0 => HomeAction::Quit,
             1 => HomeAction::run("systemctl", &["poweroff"]),
-            2 => HomeAction::run("systemctl", &["suspend"]),
+            2 => HomeAction::Suspend,
             _ => HomeAction::None,
         }
     }
@@ -308,7 +296,7 @@ impl Home {
         let radius = layout.y(53.4);
         for (index, item) in CONTROL.into_iter().enumerate() {
             let (x, y) = layout.control_center(index);
-            let selected = index == self.control && self.control_card_focus.is_none();
+            let selected = index == self.control && !self.music_card_focused();
             if selected {
                 cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
                 cr.set_source_rgba(0.91, 0.93, 0.97, 0.98);
@@ -463,8 +451,8 @@ impl Home {
             }
             Panel::Controller => 0,
             Panel::Notifications => self.notifications.len() + 1,
-            Panel::Create => 1 + usize::from(self.last_capture.is_some()),
-            Panel::Gallery => 0,
+            Panel::Create => 5,
+            Panel::Gallery => self.hubs.media.len(),
         }
     }
 
@@ -477,10 +465,17 @@ impl Home {
     fn click_panel(&mut self, layout: Layout, x: f64, y: f64) -> HomeAction {
         let panel = self.control_panel.expect("open panel");
         if panel == Panel::Gallery {
+            let Rect(left, _, width, _) = Self::gallery_rect(layout);
             if !Self::gallery_rect(layout).contains(x, y) {
                 return self.press_panel(Keysym::Escape);
             }
-            return HomeAction::None;
+            return self.press_panel(if x < left + width * 0.20 {
+                Keysym::Left
+            } else if x > left + width * 0.80 {
+                Keysym::Right
+            } else {
+                Keysym::Return
+            });
         }
         let count = self.panel_rows(panel);
         let card = Card::new(layout, count);
@@ -516,6 +511,9 @@ impl Home {
             Keysym::Escape => {
                 self.control_panel = self.control_parent.take();
                 self.control_row = usize::from(self.control_panel == Some(Panel::Create));
+            }
+            Keysym::Left | Keysym::Right if panel == Panel::Gallery => {
+                self.control_row = bounded(index, if sym == Keysym::Left { -1 } else { 1 }, count);
             }
             Keysym::Up | Keysym::Down => {
                 let delta = if sym == Keysym::Up { -1 } else { 1 };
@@ -555,11 +553,22 @@ impl Home {
                     }
                 }
                 Panel::Create if confirm => {
-                    if index == 0 {
-                        return HomeAction::Capture;
+                    use crate::recording::RecordingAction;
+                    match index {
+                        0 => return HomeAction::Capture,
+                        1 => return HomeAction::Recording(RecordingAction::Manual),
+                        2 => return HomeAction::Recording(RecordingAction::Replay),
+                        3 => return HomeAction::Recording(RecordingAction::SaveRecent),
+                        _ => {
+                            self.open_panel(Panel::Gallery);
+                            self.control_parent = Some(Panel::Create);
+                        }
                     }
-                    self.open_panel(Panel::Gallery);
-                    self.control_parent = Some(Panel::Create);
+                }
+                Panel::Gallery if confirm => {
+                    if let Some(item) = self.hubs.media.get(index).filter(|item| item.video) {
+                        return HomeAction::PlayCapture(item.path.clone());
+                    }
                 }
                 Panel::Notifications if confirm && index == 0 => {
                     self.do_not_disturb = !self.do_not_disturb;
@@ -589,29 +598,12 @@ impl Home {
         }
     }
 
-    fn has_card(&self, index: usize) -> bool {
-        if index == 0 {
-            self.services.media.is_some()
-        } else {
-            self.last_capture.is_some()
-        }
+    fn music_card_focused(&self) -> bool {
+        self.control_music_focused && self.services.media.is_some()
     }
 
-    fn card_panel(index: usize) -> Panel {
-        if index == 0 {
-            Panel::Music
-        } else {
-            Panel::Gallery
-        }
-    }
-
-    fn activity_card(layout: Layout, index: usize) -> Rect {
-        Rect(
-            525.0 + index as f64 * 650.0,
-            layout.y(1435.0),
-            615.0,
-            layout.y(135.0),
-        )
+    fn music_card(layout: Layout) -> Rect {
+        Rect(525.0, layout.y(1435.0), 615.0, layout.y(135.0))
     }
 
     fn gallery_rect(layout: Layout) -> Rect {
@@ -620,7 +612,7 @@ impl Home {
 
     pub(super) fn has_control_panel(&self) -> bool {
         self.control_power.is_none()
-            && (self.control_panel.is_some() || self.has_card(0) || self.has_card(1))
+            && (self.control_panel.is_some() || self.services.media.is_some())
     }
 
     pub(super) fn panel_top(&self, layout: Layout) -> f64 {
@@ -629,7 +621,7 @@ impl Home {
         } else if let Some(panel) = self.control_panel {
             Card::new(layout, self.panel_rows(panel)).y - 2.0
         } else {
-            Self::activity_card(layout, 0).1 - 2.0
+            Self::music_card(layout).1 - 2.0
         }
     }
 
@@ -642,21 +634,15 @@ impl Home {
             return Ok(());
         }
         let Some(panel) = self.control_panel else {
-            for index in (0..2).filter(|&index| self.has_card(index)) {
-                let Rect(x, y, w, h) = Self::activity_card(layout, index);
+            if let Some(media) = self.services.media.as_ref() {
+                let Rect(x, y, w, h) = Self::music_card(layout);
                 self.paint_card(cr, x, y, w, h)?;
-                if self.control_card_focus == Some(index) {
+                if self.music_card_focused() {
                     self.focus_ring(cr, Rect(x + 4.0, y + 4.0, w - 8.0, h - 8.0), 29.0, 4.0, 1.0)?;
                 }
-                let (header, title) =
-                    if let Some(media) = self.services.media.as_ref().filter(|_| index == 0) {
-                        ("Now Playing", media.title.as_str())
-                    } else {
-                        ("Recent Capture", "View screenshot")
-                    };
                 label(
                     cr,
-                    header,
+                    "Now Playing",
                     (x + 32.0, y + layout.y(46.0)),
                     layout.y(30.0),
                     500,
@@ -665,7 +651,7 @@ impl Home {
                 );
                 card_line(
                     cr,
-                    title,
+                    &media.title,
                     Rect(x + 32.0, y + layout.y(94.0), w - 64.0, h),
                     layout.y(38.0),
                     ON_PANEL,
@@ -679,21 +665,40 @@ impl Home {
             self.paint_card(cr, x, y, w, h)?;
             label(
                 cr,
-                "Recent Capture",
+                "Media Gallery   ·   ← / → Browse    Select Play",
                 (x + 40.0, y + layout.y(70.0)),
                 layout.y(48.0),
                 700,
                 ON_PANEL,
                 Align::Left,
             );
-            if let Some(path) = self.last_capture.clone() {
-                if let Some(art) = self.art(&path) {
-                    super::image(
-                        cr,
-                        &art,
-                        (x + 32.0, y + layout.y(102.0), w - 64.0, h - layout.y(143.0)),
-                        false,
-                    )?;
+            let index = self
+                .control_row
+                .min(self.hubs.media.len().saturating_sub(1));
+            if let Some(item) = self.hubs.media.get(index).cloned() {
+                label(
+                    cr,
+                    &format!(
+                        "{} / {}   ·   {}",
+                        index + 1,
+                        self.hubs.media.len(),
+                        self.media_label(&item)
+                    ),
+                    (x + 40.0, y + h - layout.y(30.0)),
+                    layout.y(28.0),
+                    400,
+                    ON_PANEL,
+                    Align::Left,
+                );
+                if let Some(path) = item.preview() {
+                    if let Some(art) = self.art(&path) {
+                        super::image(
+                            cr,
+                            &art,
+                            (x + 32.0, y + layout.y(102.0), w - 64.0, h - layout.y(200.0)),
+                            false,
+                        )?;
+                    }
                 }
             }
             return Ok(());
@@ -815,10 +820,14 @@ impl Home {
                     )
                 }
                 Panel::Create => (
-                    if index == 0 {
-                        "Take Screenshot"
-                    } else {
-                        "Recent Capture"
+                    match index {
+                        0 => "Take Screenshot",
+                        1 if self.recording_manual => "Stop Recording",
+                        1 => "Start Recording",
+                        2 if self.recording_replay => "Disable Replay Buffer",
+                        2 => "Enable Replay Buffer",
+                        3 => "Save Recent Gameplay",
+                        _ => "Media Gallery",
                     }
                     .into(),
                     String::new(),

@@ -21,7 +21,7 @@ use crate::render::CustomRenderElements;
 
 use super::{
     library::Grid,
-    visual::{self, Layout, Rect, DESIGN_WIDTH, SELECTED, TILE},
+    visual::{self, Layout, Rect, DESIGN_WIDTH, SELECTED},
     Home, Overlay, Page,
 };
 
@@ -50,9 +50,10 @@ pub(super) struct Scene {
     welcome_particles: Vec<Option<Layer>>,
     header: Option<Layer>,
     carousel_focus: Option<Layer>,
+    carousel_title: Option<Layer>,
     carousel_tiles: [Vec<Option<Layer>>; 2],
-    growing_tiles: [Vec<Option<Layer>>; 2],
     details_cache: VecDeque<(DetailKey, Option<Layer>)>,
+    carousel_achievements: Option<Layer>,
     hero_cache: VecDeque<(usize, Option<Layer>)>,
     details_position: Option<(Layer, Details)>,
     previous_details: Option<(Layer, Details)> ,
@@ -62,6 +63,12 @@ pub(super) struct Scene {
     control_scrim: Option<Layer>,
     launch_cover: Option<Layer>,
     panels: Option<Layer>,
+    hub_background: Option<Layer>,
+    welcome_cards: Option<Layer>,
+    welcome_backdrop: Option<Layer>,
+    carousel_backdrop: Option<(Page, usize, Layer)>,
+    outgoing_backdrop: Option<(Page, usize, Layer)>,
+    backdrop_progress: f64,
     library_tiles: HashMap<usize, Layer>,
     library_heading: Option<Layer>,
 }
@@ -311,7 +318,7 @@ fn lru<K: PartialEq>(
 impl Scene {
     pub(super) fn invalidate_games(&mut self) {
         self.carousel_tiles[0].clear();
-        self.growing_tiles[0].clear();
+        self.carousel_title = None;
         self.details_cache.retain(|(key, _)| key.page != Page::Games);
         self.hero_cache.clear();
         self.details_position = None;
@@ -320,7 +327,6 @@ impl Scene {
 
     pub(super) fn invalidate_apps(&mut self) {
         self.carousel_tiles[1].clear();
-        self.growing_tiles[1].clear();
         self.details_cache.retain(|(key, _)| key.page != Page::Apps);
         self.details_position = None;
         self.previous_details = None;
@@ -445,8 +451,48 @@ impl Scene {
             }
         }
 
-        if let Some(elapsed) = intro.filter(|_| !control_open).and_then(|phase| phase.welcome) {
-            self.render_welcome(home, renderer, &mut elements, output, layout, whole, elapsed);
+        if let Some(elapsed) = intro
+            .filter(|_| !control_open)
+            .and_then(|phase| phase.welcome)
+        {
+            self.render_welcome(
+                home,
+                renderer,
+                &mut elements,
+                output,
+                layout,
+                whole,
+                elapsed,
+            );
+            return elements;
+        }
+
+        if home.visible && home.overlay == Overlay::Hubs {
+            let progress = home.hub_progress(now);
+            output.add(
+                &mut elements,
+                renderer,
+                &mut self.panels,
+                whole,
+                1,
+                false,
+                Revision::fixed(version, 0),
+                progress,
+                layout.y(24.0) * (1.0 - progress),
+                |cr| home.paint_hubs(cr, layout),
+            );
+            output.add(
+                &mut elements,
+                renderer,
+                &mut self.hub_background,
+                whole,
+                output.backdrop_divisor(None),
+                true,
+                Revision::fixed(0, 0),
+                1.0,
+                0.0,
+                |cr| home.paint_warm_gradient(cr, layout),
+            );
             return elements;
         }
 
@@ -491,7 +537,7 @@ impl Scene {
             || home
                 .carousel_motion
                 .as_ref()
-                .is_some_and(|motion| motion.active(now));
+                .is_some_and(|motion| motion.travelling(now));
         output.add(
             &mut elements,
             renderer,
@@ -521,12 +567,14 @@ impl Scene {
         if progress >= 1.0 || self.previous_details.as_ref().is_some_and(|(_, details)| details.page != home.page) {
             self.previous_details = None;
         }
-        if let Some((left, top, right, logo)) = home.info_bounds(layout) {
+        if let Some((left, top, right, logo)) =
+            (progress > 0.0).then(|| home.info_bounds(layout)).flatten()
+        {
             let key = DetailKey {
                 page: home.page,
                 index,
                 focus: home.action_focus,
-                running: home.entries().get(index).is_some_and(|entry| home.running_games.contains(&entry.id)),
+                running: home.carousel_entry(index).is_some_and(|entry| home.running_games.contains(&entry.id)),
                 contrast: home.high_contrast,
                 logo,
             };
@@ -559,6 +607,32 @@ impl Scene {
                 details.opacity * (1.0 - progress), false, None,
             );
         }
+        if let Some(achievements) = home.carousel_achievement_progress() {
+            let Rect(x, y, w, h) = Home::carousel_achievement_rect(layout);
+            let opacity = info * progress;
+            output.add(
+                &mut elements,
+                renderer,
+                &mut self.carousel_achievements,
+                output.region(x, y, x + w, y + h),
+                1,
+                false,
+                Revision::fixed(version, index as u64),
+                opacity,
+                layout.y(27.0) * (1.0 - opacity),
+                |cr| home.paint_carousel_achievements(cr, layout, achievements),
+            );
+        }
+        if home.welcome_selected() {
+            let opacity = info * progress;
+            output.add(
+                &mut elements, renderer, &mut self.welcome_cards,
+                output.band(layout.y(795.0), layout.height), 1, false,
+                Revision::fixed(version, home.art_revision), opacity,
+                layout.y(32.0) * (1.0 - opacity),
+                |cr| home.paint_welcome_cards(cr, layout),
+            );
+        }
         self.render_carousel(
             home,
             renderer,
@@ -569,28 +643,68 @@ impl Scene {
             entrance,
             moving,
         );
-        let (background, hero) = home.background_art();
-        let divisor = output.backdrop_divisor(background.as_ref());
-        let slot = if hero {
-            // Keep neighboring backdrops resident during rapid navigation,
-            // with a smaller cache for full-resolution or 4K artwork.
-            let capacity = if raster_size(whole, divisor).0 * raster_size(whole, divisor).1 > 3_000_000 { 2 } else { 3 };
-            lru(&mut self.hero_cache, home.game, capacity)
+        let target = (home.page, index);
+        let progress = home.carousel_motion.as_ref().map_or(1.0, |motion| motion.backdrop_progress(now));
+        if progress >= 1.0
+            || self.outgoing_backdrop.as_ref().is_some_and(|(page, index, _)| {
+                *page != target.0 || (*page, *index) == target
+            })
+        {
+            self.outgoing_backdrop = None;
+        }
+        if target.0 == Page::Games && progress < 1.0 {
+            if let Some((page, index, layer)) = &self.carousel_backdrop {
+                if (*page, *index) != target
+                    && *page == target.0
+                    && (self.outgoing_backdrop.is_none() || self.backdrop_progress >= 0.5)
+                {
+                    self.outgoing_backdrop = Some((*page, *index, layer.clone()));
+                }
+            }
+        }
+        if let Some((_, _, previous)) = &self.outgoing_backdrop {
+            output.add_element(
+                &mut elements, renderer, previous, (0.0, 0.0),
+                (f64::from(whole.width), f64::from(whole.height)),
+                1.0 - progress, true, None,
+            );
+        }
+
+        // Keep the last backdrop until the selection settles. Tiles passed
+        // during browsing never need a full-screen texture.
+        if progress == 0.0 && self.outgoing_backdrop.is_some() {
+            return elements;
+        }
+
+        let backdrop = if home.welcome_selected() {
+            let wallpaper = home.welcome_wallpaper();
+            let divisor = wallpaper.as_ref().map_or(2, |art| output.backdrop_divisor(Some(art)));
+            output.add(
+                &mut elements, renderer, &mut self.welcome_backdrop, whole, divisor, true,
+                Revision::fixed(home.welcome_theme(), u64::from(wallpaper.is_some())), 1.0, 0.0,
+                |cr| home.paint_welcome_backdrop(cr, layout, wallpaper.as_ref()),
+            );
+            self.welcome_backdrop.as_ref()
         } else {
-            &mut self.background
+            let (background, hero) = home.background_art();
+            let divisor = output.backdrop_divisor(background.as_ref());
+            let slot = if hero {
+                // Retain neighboring art for the fade, with a smaller cache at 4K.
+                let large = raster_size(whole, divisor);
+                let capacity = if large.0 * large.1 > 3_000_000 { 2 } else { 3 };
+                lru(&mut self.hero_cache, home.game, capacity)
+            } else {
+                &mut self.background
+            };
+            output.add(
+                &mut elements, renderer, slot, whole, divisor, true,
+                Revision::fixed(1, u64::from(background.is_some())), 1.0, 0.0,
+                |cr| home.paint_background_art(cr, layout, background.as_ref(), hero),
+            );
+            slot.as_ref()
         };
-        output.add(
-            &mut elements,
-            renderer,
-            slot,
-            whole,
-            divisor,
-            true,
-            Revision::fixed(1, u64::from(background.is_some())),
-            1.0,
-            0.0,
-            |cr| home.paint_background_art(cr, layout, background.as_ref(), hero),
-        );
+        self.carousel_backdrop = backdrop.map(|layer| (target.0, target.1, layer.clone()));
+        self.backdrop_progress = if self.outgoing_backdrop.is_some() { progress } else { 1.0 };
         elements
     }
 
@@ -839,34 +953,54 @@ impl Scene {
         R: Renderer + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
-        let count = home.entries().len();
+        let count = home.carousel_count();
         let pose = home.carousel_pose(now);
         let factor = f64::from(output.width) / DESIGN_WIDTH;
         let ring_visible = home.action_focus == 0 && home.header_focus.is_none();
+        let phase = home.carousel_orbit(now);
         let page = usize::from(home.page == Page::Apps);
-        let normal = &mut self.carousel_tiles[page];
-        let large = &mut self.growing_tiles[page];
-        normal.resize_with(count + 1, Default::default);
-        large.resize_with(count, Default::default);
-        // Reuse the tile artwork as it scales. Only the focus outline, label,
-        // and library icon are redrawn during the transition.
+        let cache = &mut self.carousel_tiles[page];
+        cache.resize_with(count + 1, Default::default);
+        let base = SELECTED;
+        let side = ((base * factor).round() as i32).max(1);
+        // Reuse the tile artwork as it scales. Keep game titles in their own
+        // cached layer so the moving focus border does not redraw the text.
         let layer_start = elements.len();
         let mut focus_tiles = Vec::new();
         for (index, rect @ Rect(x, y, size, _), grow) in layout.tiles(pose, count, entrance) {
-            let entry = home.entries().get(index).cloned();
+            let entry = home.carousel_entry(index).cloned();
+            if home.page == Page::Games && index == home.selected() {
+                if let Some(game) = entry.as_ref().filter(|entry| !entry.id.is_empty()) {
+                    let (x, y, alpha) = visual::carousel_title_position(rect, grow);
+                    if alpha > 0.0 {
+                        let width = (visual::CAROUSEL_TITLE_WIDTH * factor).ceil() as i32;
+                        let height = (visual::CAROUSEL_TITLE_HEIGHT * factor).ceil() as i32;
+                        let layer = self.carousel_title.get_or_insert_with(|| Layer::new((width, height), false));
+                        match layer.upload(Revision::fixed(index as u64, 0), |cr| {
+                            cr.scale(factor, factor);
+                            visual::paint_carousel_title(cr, &game.label, (0.0, 0.0), 1.0);
+                            Ok(())
+                        }) {
+                            Ok(()) => output.add_element(
+                                elements, renderer, layer, (x * factor, y * factor),
+                                (f64::from(width), f64::from(height)), alpha, false, None,
+                            ),
+                            Err(error) => tracing::warn!(%error, "Could not paint carousel title"),
+                        }
+                    }
+                }
+            }
             if grow > 0.0 {
                 focus_tiles.push((index, rect, if ring_visible { grow } else { 0.0 }));
                 if entry.is_none() {
                     continue;
                 }
             }
-            let (cache, base) = if grow > 0.20 { (&mut *large, SELECTED) } else { (&mut *normal, TILE) };
             let icon = match entry.as_ref() {
                 Some(entry) => entry.image.clone(),
                 None => Some(home.asset("icons/game-library.png")),
             };
             let art_ready = icon.as_deref().and_then(|path| home.art(path)).is_some();
-            let side = ((base * factor).round() as i32).max(1);
             let layer = cache[index].get_or_insert_with(|| Layer::new((side + 4, side + 4), false));
             if let Err(error) = layer.upload(Revision::fixed(u64::from(art_ready), 0), |cr| {
                 cr.translate(2.0, 2.0);
@@ -878,11 +1012,20 @@ impl Scene {
             }
             let (x, y, extent) = (x * factor, y * factor, size * factor);
             let (left, top) = (x.round(), y.round());
+            // Match the physical destination produced by add_element. Adjust
+            // both source edges so rounding the destination does not stretch
+            // the artwork by a pixel on alternating frames.
+            let logical_side = (extent / output.scale).round().max(1.0);
+            let physical_side = (logical_side * output.scale).round();
             let texels_per_pixel = f64::from(side) / extent;
-            let shift = |delta: f64| (delta * texels_per_pixel).clamp(-1.5, 1.5);
+            let sample_edge = |delta: f64| (delta * texels_per_pixel).clamp(-1.5, 1.5);
+            let source_left = 2.0 + sample_edge(left - x);
+            let source_top = 2.0 + sample_edge(top - y);
+            let source_right = 2.0 + f64::from(side) + sample_edge(left + physical_side - x - extent);
+            let source_bottom = 2.0 + f64::from(side) + sample_edge(top + physical_side - y - extent);
             let source = Rectangle::new(
-                (2.0 + shift(left - x), 2.0 + shift(top - y)).into(),
-                (f64::from(side), f64::from(side)).into(),
+                (source_left, source_top).into(),
+                (source_right - source_left, source_bottom - source_top).into(),
             );
             output.add_element(
                 elements,
@@ -895,24 +1038,22 @@ impl Scene {
                 Some(source),
             );
         }
-        let Some((_, Rect(x, _, size, _), _)) = focus_tiles.first().copied() else {
+        let Some((_, Rect(x, y, size, _), _)) = focus_tiles.first().copied() else {
             return;
         };
-        let (left, right) = focus_tiles
-            .iter()
-            .skip(1)
-            .fold((x, x + size), |(left, right), (_, Rect(x, _, size, _), _)| {
-                (left.min(*x), right.max(x + size))
-            });
-        let mut region = output.region(
-            left - 80.0,
-            layout.y(269.0) - 16.0,
-            right + 80.0,
-            layout.y(269.0) + 371.0,
+        let (left, top, right, bottom) = focus_tiles.iter().skip(1).fold(
+            (x, y, x + size, y + size),
+            |(left, top, right, bottom), (_, Rect(x, y, size, _), _)| {
+                (left.min(*x), top.min(*y), right.max(x + size), bottom.max(y + size))
+            },
         );
+        let mut region = output.region(left - 80.0, top - 16.0, right + 80.0, bottom + 68.0);
         let aligned_width = ((region.width + 127) / 128 * 128).min(output.width);
         region.x = region.x.min(output.width - aligned_width);
         region.width = aligned_width;
+        let aligned_height = ((region.height + 63) / 64 * 64).min(output.height);
+        region.y = region.y.min(output.height - aligned_height);
+        region.height = aligned_height;
         let focus_start = elements.len();
         output.add(
             elements,
@@ -924,17 +1065,17 @@ impl Scene {
             Revision {
                 state: home.version,
                 frame: moving.then_some(now),
-                detail: home.art_revision,
+                detail: home.art_revision.rotate_left(16) ^ phase.unwrap_or_default(),
             },
             1.0,
             0.0,
             |cr| {
                 for (index, rect, ring) in focus_tiles {
-                    let entry = home.entries().get(index).cloned();
+                    let entry = home.carousel_entry(index).cloned();
                     if entry.is_none() {
                         home.paint_tile_body(cr, rect, None, ring)?;
                     }
-                    home.paint_tile_focus(cr, rect, entry.as_ref(), ring)?;
+                    home.paint_tile_focus(cr, rect, entry.as_ref(), ring, phase)?;
                 }
                 Ok(())
             },

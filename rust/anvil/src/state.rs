@@ -134,6 +134,11 @@ pub(crate) struct ActiveGame {
 pub struct AnvilState<BackendData: Backend + 'static> {
     pub home: crate::home::Home,
     pub(crate) capture: crate::capture::Capture,
+    pub(crate) pending_display: Option<crate::display_settings::Pending>,
+    pub(crate) display_serial: u64,
+    pub(crate) suspend_return: Option<WindowElement>,
+    pub(crate) pending_media_socket: Option<std::path::PathBuf>,
+    pub(crate) pending_media_home: bool,
     pub(crate) steam: Option<crate::steam::Steam>,
     pub(crate) steam_ui_requested: bool,
     pub(crate) console_games: Vec<ActiveGame>,
@@ -178,6 +183,7 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     // input-related fields
     pub suppressed_keys: Vec<Keysym>,
     pub cursor_status: CursorImageStatus,
+    pub(crate) last_pointer_motion: Option<std::time::Instant>,
     pub seat_name: String,
     pub seat: Seat<AnvilState<BackendData>>,
     pub clock: Clock<Monotonic>,
@@ -728,6 +734,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             dnd_icon: None,
             suppressed_keys: Vec::new(),
             cursor_status: CursorImageStatus::default_named(),
+            last_pointer_motion: None,
             seat_name,
             seat,
             pointer,
@@ -744,6 +751,11 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             show_window_preview: false,
             home: crate::home::Home::new(),
             capture: crate::capture::Capture::default(),
+            pending_display: None,
+            display_serial: 0,
+            suspend_return: None,
+            pending_media_socket: None,
+            pending_media_home: false,
             steam: None,
             steam_ui_requested: false,
             console_games: Vec::new(),
@@ -809,8 +821,16 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 }
 
 impl<BackendData: Backend + 'static> AnvilState<BackendData> {
+    pub(crate) fn pointer_recently_moved(&self) -> bool {
+        self.last_pointer_motion
+            .is_some_and(|motion| motion.elapsed() < std::time::Duration::from_secs(2))
+    }
+
     pub(crate) fn animation_time(&self, frame_target: Time<Monotonic>) -> std::time::Instant {
-        std::time::Instant::now() + Time::elapsed(&self.clock.now(), frame_target)
+        let clock_now = self.clock.now();
+        // Keep the animation tied to the frame's target even on a late repaint.
+        std::time::Instant::now() + Time::elapsed(&clock_now, frame_target)
+            - Time::elapsed(&frame_target, clock_now)
     }
 
     pub fn pre_repaint(&mut self, output: &Output, frame_target: impl Into<Time<Monotonic>>) {
@@ -1187,4 +1207,18 @@ pub trait Backend {
     fn reset_buffers(&mut self, output: &Output);
     fn early_import(&mut self, surface: &WlSurface);
     fn update_led_state(&mut self, led_state: LedState);
+    fn set_output_mode(
+        &mut self,
+        _output: &Output,
+        _mode: smithay::output::Mode,
+    ) -> Result<(), String> {
+        Err("Display modes can be changed in the native PS5-WC session.".into())
+    }
+    fn output_vrr(&self, _output: &Output) -> Option<bool> {
+        None
+    }
+    fn set_output_vrr(&mut self, _output: &Output, _enabled: bool) -> Result<(), String> {
+        Err("VRR is unavailable on this output.".into())
+    }
+    fn game_preset(&mut self, _output: &Output, _preset: u8, _default_vrr: bool) {}
 }

@@ -9,7 +9,7 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 
 use super::{
     image,
-    native::{label, load_warm_gradient, Align},
+    native::{carousel_title, label, load_warm_gradient, Align},
     rounded, Entry, HeaderItem, Home, Page, HOME_LIMIT, SCALES, SETTINGS,
 };
 
@@ -21,68 +21,150 @@ const WHITE: (f64, f64, f64) = (1.0, 1.0, 1.0);
 const GREY: (f64, f64, f64) = (0.60, 0.60, 0.60);
 const TAB_GREY: (f64, f64, f64) = (0.55, 0.58, 0.61);
 const SUBTITLE: (f64, f64, f64) = (0.75, 0.78, 0.84);
-pub(super) const TILE: f64 = 229.0;
-pub(super) const SELECTED: f64 = 292.0;
-const GAP: f64 = 43.0;
-const FIRST: f64 = 390.0;
+pub(super) const TILE: f64 = 174.0 * 1.15;
+pub(super) const SELECTED: f64 = 266.0 * 1.15;
+const GAP: f64 = 25.0;
+const FIRST: f64 = 248.0;
+const TOP: f64 = 217.0;
+pub(super) const CAROUSEL_TITLE_WIDTH: f64 = 1240.0;
+pub(super) const CAROUSEL_TITLE_HEIGHT: f64 = 66.0;
+const CAROUSEL_TITLE_BASELINE: f64 = 51.0;
+
+pub(super) fn carousel_title_position(Rect(x, y, size, _): Rect, growth: f64) -> (f64, f64, f64) {
+    let top = y + (size * 0.88).max(TILE + 59.0) - CAROUSEL_TITLE_BASELINE;
+    (x + size + GAP, top, ((growth - 0.78) / 0.22).clamp(0.0, 1.0))
+}
+
+pub(super) fn paint_carousel_title(
+    cr: &Context, title: &str, (x, y): (f64, f64), alpha: f64,
+) {
+    carousel_title(cr, title, (x, y + CAROUSEL_TITLE_BASELINE), CAROUSEL_TITLE_WIDTH, alpha);
+}
+const ORBIT_FPS: u128 = 30;
+const ORBIT_FRAMES: u128 = 9 * ORBIT_FPS;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CarouselPose {
     offset: f64,
-    grow: [f64; HOME_LIMIT + 1],
+    grow: [f64; HOME_LIMIT + 2],
 }
 
 impl CarouselPose {
     fn resting(selected: usize) -> Self {
         let offset = match selected {
             0 => 0.0,
-            1 => SELECTED + GAP,
+            1 => FIRST,
             _ => FIRST + TILE * 0.70 + (selected - 2) as f64 * (TILE + GAP),
         };
-        let mut grow = [0.0; HOME_LIMIT + 1];
+        let mut grow = [0.0; HOME_LIMIT + 2];
         grow[selected] = 1.0;
         Self { offset, grow }
     }
 }
+
+const RAPID_SELECTION_INTERVAL: Duration = Duration::from_millis(155);
+const BACKDROP_SETTLE_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Debug)]
 pub(super) struct CarouselMotion {
     from: CarouselPose,
     to: CarouselPose,
     start: Instant,
-    duration: Duration,
+    rapid: bool,
+    offset_tangent: f64,
+    reduced_motion: bool,
 }
 
 impl CarouselMotion {
-    pub(super) fn new(from: CarouselPose, selected: usize, page: Page, start: Instant) -> Self {
-        let duration = Duration::from_millis(if page == Page::Games { 340 } else { 260 });
-        Self {
-            from,
-            to: CarouselPose::resting(selected),
-            start,
-            duration,
-        }
+    pub(super) fn new(
+        from: CarouselPose,
+        selected: usize,
+        start: Instant,
+        previous: Option<&Self>,
+        reduced_motion: bool,
+    ) -> Self {
+        let to = CarouselPose::resting(selected);
+        let rapid = previous.is_some_and(|previous| {
+            start.saturating_duration_since(previous.start) < RAPID_SELECTION_INTERVAL
+        });
+        let distance = to.offset - from.offset;
+        let offset_tangent = previous.filter(|_| !reduced_motion && rapid && distance.abs() > 1.0).map_or(0.0, |motion| {
+            let sample = Duration::from_millis(1);
+            let velocity = (motion.pose(start + sample).offset - motion.pose(start - sample).offset)
+                / (2.0 * sample.as_secs_f64());
+            // Preserve direction across retargets, with only a small amount
+            // of follow-through when input reverses.
+            let tangent = velocity * Self::duration(rapid).as_secs_f64();
+            (tangent / distance).clamp(-0.45, 3.0) * distance
+        });
+        Self { from, to, start, rapid, offset_tangent, reduced_motion }
     }
 
     pub(super) fn active(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.start) < self.duration
+        self.travelling(now) || self.detail_progress(now) < 1.0 || self.backdrop_progress(now) < 1.0
+    }
+
+    pub(super) fn travelling(&self, now: Instant) -> bool {
+        !self.reduced_motion && now.saturating_duration_since(self.start) < Self::duration(self.rapid)
+    }
+
+    fn duration(rapid: bool) -> Duration {
+        Duration::from_millis(if rapid { 145 } else { 270 })
+    }
+
+    pub(super) fn backdrop_progress(&self, now: Instant) -> f64 {
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed < BACKDROP_SETTLE_DELAY {
+            return 0.0;
+        }
+        if self.reduced_motion {
+            return 1.0;
+        }
+        let fraction = ((elapsed - BACKDROP_SETTLE_DELAY).as_secs_f64() / 0.18).min(1.0);
+        fraction * fraction * (3.0 - 2.0 * fraction)
     }
 
     pub(super) fn detail_progress(&self, now: Instant) -> f64 {
-        let fraction = now.saturating_duration_since(self.start).as_secs_f64() / self.duration.as_secs_f64();
-        let progress = ((fraction - 0.10) / 0.74).clamp(0.0, 1.0);
+        if self.reduced_motion {
+            return 1.0;
+        }
+        let (delay, fade) = if self.rapid {
+            (RAPID_SELECTION_INTERVAL, Duration::from_millis(105))
+        } else {
+            (Duration::from_millis(27), Duration::from_millis(200))
+        };
+        let elapsed = now.saturating_duration_since(self.start);
+        let progress = (elapsed.saturating_sub(delay).as_secs_f64() / fade.as_secs_f64()).min(1.0);
         progress * progress * (3.0 - 2.0 * progress)
     }
 
     fn pose(&self, now: Instant) -> CarouselPose {
-        let fraction = now.saturating_duration_since(self.start).as_secs_f64() / self.duration.as_secs_f64();
+        if self.reduced_motion {
+            return self.to;
+        }
+        let fraction = now.saturating_duration_since(self.start).as_secs_f64()
+            / Self::duration(self.rapid).as_secs_f64();
         if fraction >= 1.0 {
             return self.to;
         }
-        let t = carousel_easing(fraction);
+        let t = if self.rapid {
+            1.0 - (1.0 - fraction).powi(3)
+        } else {
+            carousel_easing(fraction)
+        };
         let lerp = |from, to| from + (to - from) * t;
+        let offset = if self.rapid {
+            // Cubic Hermite interpolation with the prior entry speed and a
+            // stationary destination.
+            let remaining = 1.0 - fraction;
+            let settle = fraction * fraction * (3.0 - 2.0 * fraction);
+            self.from.offset + (self.to.offset - self.from.offset) * settle
+                + self.offset_tangent * fraction * remaining * remaining
+        } else {
+            lerp(self.from.offset, self.to.offset)
+        };
         CarouselPose {
-            offset: lerp(self.from.offset, self.to.offset),
+            offset,
             grow: std::array::from_fn(|index| lerp(self.from.grow[index], self.to.grow[index])),
         }
     }
@@ -166,7 +248,7 @@ impl Layout {
                 let width = TILE + (SELECTED - TILE) * grow;
                 let start = *x;
                 *x += width + GAP;
-                let top = self.y(269.0) + 10.0 * grow;
+                let top = self.y(TOP) + 8.0 * grow;
                 let (left, size, ring) = if let Some(elapsed) = entrance {
                     let lag = (index as f64 * 0.10).min(ENTRANCE_DURATION * 0.4);
                     let progress = ((elapsed - lag) / (ENTRANCE_DURATION - lag)).clamp(0.0, 1.0);
@@ -213,11 +295,27 @@ impl Home {
         }
     }
 
+    pub(super) fn carousel_orbit(&self, now: Instant) -> Option<u64> {
+        if !self.visible
+            || self.overlay != super::Overlay::None
+            || self.page == Page::Settings
+            || self.library.open
+            || self.notice.is_some()
+            || self.reduced_motion
+            || self.high_contrast
+            || self.header_focus.is_some()
+            || self.action_focus != 0
+        {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(self.orbit_started).as_nanos();
+        Some((elapsed * ORBIT_FPS / 1_000_000_000 % ORBIT_FRAMES) as u64)
+    }
+
     pub(super) fn info_center(&self) -> f64 {
         if self.page == Page::Games
             && self
-                .entries()
-                .get(self.selected())
+                .carousel_entry(self.selected())
                 .is_some_and(|entry| entry.logo.is_some())
         {
             717.0
@@ -241,7 +339,14 @@ impl Home {
         }
 
         self.paint_carousel(cr, layout, now, entrance)?;
-        self.paint_info(cr, layout)
+        if self.welcome_selected() {
+            return self.paint_welcome_cards(cr, layout);
+        }
+        self.paint_info(cr, layout)?;
+        if let Some(progress) = self.carousel_achievement_progress() {
+            self.paint_carousel_achievements(cr, layout, progress)?;
+        }
+        Ok(())
     }
 
     pub(super) fn paint_carousel(
@@ -251,19 +356,28 @@ impl Home {
         now: Instant,
         entrance: Option<f64>,
     ) -> Result<(), cairo::Error> {
-        let count = self.entries().len();
+        let count = self.carousel_count();
         let pose = self.carousel_pose(now);
         let can_draw_ring = self.action_focus == 0 && self.header_focus.is_none();
+        let phase = self.carousel_orbit(now);
         for (index, rect, grow) in layout.tiles(pose, count, entrance) {
-            let entry = self.entries().get(index).cloned();
-            self.paint_carousel_tile(cr, rect, entry.as_ref(), if can_draw_ring { grow } else { 0.0 })?;
+            let entry = self.carousel_entry(index).cloned();
+            self.paint_carousel_tile(cr, rect, entry.as_ref(), if can_draw_ring { grow } else { 0.0 }, phase)?;
+            if self.page == Page::Games && index == self.selected() {
+                if let Some(game) = entry.as_ref().filter(|entry| !entry.id.is_empty()) {
+                    let (x, y, alpha) = carousel_title_position(rect, grow);
+                    if alpha > 0.0 {
+                        paint_carousel_title(cr, &game.label, (x, y), alpha);
+                    }
+                }
+            }
         }
 
         Ok(())
     }
 
     pub(super) fn info_bounds(&mut self, layout: Layout) -> Option<(f64, f64, f64, bool)> {
-        let entry = self.entries().get(self.selected())?;
+        let entry = self.carousel_entry(self.selected()).filter(|entry| !entry.id.is_empty())?;
         let letters = entry.label.chars().take(28).count() as f64;
         let logo = entry.logo.clone();
         let center = self.info_center();
@@ -287,7 +401,7 @@ impl Home {
 
     pub(super) fn paint_info(&mut self, cr: &Context, layout: Layout) -> Result<(), cairo::Error> {
         let selected = self.selected();
-        let Some(item) = self.entries().get(selected).cloned() else {
+        let Some(item) = self.carousel_entry(selected).cloned() else {
             return Ok(());
         };
         let center = self.info_center();
@@ -374,15 +488,18 @@ impl Home {
         if self.page == Page::Settings {
             return self.paint_warm_gradient(cr, layout);
         }
+        if self.welcome_selected() {
+            let wallpaper = self.welcome_wallpaper();
+            return self.paint_welcome_backdrop(cr, layout, wallpaper.as_ref());
+        }
         let (art, shade) = self.background_art();
         self.paint_background_art(cr, layout, art.as_ref(), shade)
     }
 
     pub(super) fn background_art(&mut self) -> (Option<cairo::ImageSurface>, bool) {
-        let hero = self
-            .games
-            .get(self.game)
-            .filter(|_| self.page == Page::Games && self.game < super::HOME_LIMIT)
+        let hero = (self.page == Page::Games)
+            .then(|| self.carousel_entry(self.game))
+            .flatten()
             .and_then(|game| game.hero.clone());
         if let Some(art) = hero.as_deref().and_then(|path| self.art(path)) {
             (Some(art), true)
@@ -509,7 +626,12 @@ impl Home {
             }
         }
         if self.header_focus == Some(HeaderItem::Profile) {
-            orbit(cr, Rect(2413.0, layout.y(62.0 + shift), 90.0, 90.0), 20.0, 3.0)?;
+            orbit(
+                cr,
+                Rect(2413.0, layout.y(62.0 + shift), 90.0, 90.0),
+                20.0,
+                3.0,
+            )?;
         }
         let face = self.profile.clone();
         if let Some(art) = self.art(&face) {
@@ -533,9 +655,10 @@ impl Home {
         rect: Rect,
         entry: Option<&Entry>,
         ring: f64,
+        phase: Option<u64>,
     ) -> Result<(), cairo::Error> {
         self.paint_tile_body(cr, rect, entry, ring)?;
-        self.paint_tile_focus(cr, rect, entry, ring)
+        self.paint_tile_focus(cr, rect, entry, ring, phase)
     }
 
     pub(super) fn paint_tile_body(
@@ -546,10 +669,13 @@ impl Home {
         ring: f64,
     ) -> Result<(), cairo::Error> {
         let Rect(x, y, size, _) = rect;
+        if entry.is_some_and(|entry| entry.id.is_empty()) {
+            return self.paint_welcome_tile(cr, rect);
+        }
         cr.save()?;
         rounded(cr, x, y, size, size, 34.0);
         cr.clip();
-        if self.page == Page::Apps || entry.is_some() {
+        if entry.is_some() {
             cr.set_source_rgba(0.11, 0.13, 0.16, 0.85);
             cr.paint()?;
         }
@@ -594,20 +720,19 @@ impl Home {
         rect: Rect,
         entry: Option<&Entry>,
         ring: f64,
+        phase: Option<u64>,
     ) -> Result<(), cairo::Error> {
         let Rect(x, y, size, _) = rect;
         if ring > 0.01 {
-            self.focus_ring(cr, Rect(x - 8.0, y - 8.0, size + 16.0, size + 16.0), 34.0, 3.2, ring)?;
+            let bounds = Rect(x - 8.0, y - 8.0, size + 16.0, size + 16.0);
+            if let Some(phase) = phase {
+                paint_orbit_wave(cr, bounds, 34.0, 3.2, ring, phase as f64 / ORBIT_FRAMES as f64)?;
+            } else {
+                self.focus_ring(cr, bounds, 34.0, 3.2, ring)?;
+            }
         }
-        if ring > 0.5 {
-            let name = entry.map_or(
-                if self.page == Page::Games {
-                    "Game Library"
-                } else {
-                    "App Library"
-                },
-                |entry| &entry.label,
-            );
+        if ring > 0.5 && self.page == Page::Apps {
+            let name = entry.map_or("App Library", |entry| &entry.label);
             let name = name.chars().take(24).collect::<String>();
             cr.select_font_face("SF Compact Display", FontSlant::Normal, FontWeight::Normal);
             cr.set_font_size(28.8);
@@ -733,16 +858,104 @@ fn orbit_with_opacity(
 ) -> Result<(), cairo::Error> {
     rounded(cr, x, y, width, height, radius);
     cr.set_line_width(stroke * 2.1);
-    cr.set_source_rgba(0.30, 0.38, 0.96, 0.10 * opacity);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * opacity);
     cr.stroke_preserve()?;
     cr.set_line_width(stroke);
     let tint = LinearGradient::new(x, y + height, x + width, y);
-    tint.add_color_stop_rgba(0.0, 0.63, 0.77, 1.0, 0.78 * opacity);
-    tint.add_color_stop_rgba(0.45, 0.39, 0.48, 0.88, 0.69 * opacity);
-    tint.add_color_stop_rgba(1.0, 0.25, 0.33, 0.69, 0.70 * opacity);
+    tint.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.62 * opacity);
+    tint.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 0.83 * opacity);
+    tint.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.95 * opacity);
     cr.set_source(&tint)?;
     cr.stroke()?;
     Ok(())
+}
+
+// Follow shell.py's clockwise brightness wave using distance along the outline.
+fn paint_orbit_wave(
+    cr: &Context,
+    Rect(x, y, w, h): Rect,
+    radius: f64,
+    stroke: f64,
+    opacity: f64,
+    phase: f64,
+) -> Result<(), cairo::Error> {
+    let radius = radius.min(w / 2.0).min(h / 2.0);
+    let horizontal = w - 2.0 * radius;
+    let vertical = h - 2.0 * radius;
+    let quarter_turn = PI / 2.0;
+    let corner = radius * quarter_turn;
+    let perimeter = 2.0 * (horizontal + vertical) + 4.0 * corner;
+    let parts = [
+        (horizontal, x + radius, y),
+        (corner, x + w - radius, y + radius),
+        (vertical, x + w, y + radius),
+        (corner, x + w - radius, y + h - radius),
+        (horizontal, x + w - radius, y + h),
+        (corner, x + radius, y + h - radius),
+        (vertical, x, y + h - radius),
+        (corner, x + radius, y + radius),
+    ];
+    let point = |distance: f64| {
+        let mut remaining = distance.rem_euclid(perimeter);
+        for (part, &(length, px, py)) in parts.iter().enumerate() {
+            if remaining <= length {
+                return match part {
+                    0 => (px + remaining, py),
+                    2 => (px, py + remaining),
+                    4 => (px - remaining, py),
+                    6 => (px, py - remaining),
+                    _ => {
+                        let angle = (part / 2) as f64 * quarter_turn - quarter_turn
+                            + remaining / radius;
+                        let (sin, cos) = angle.sin_cos();
+                        (px + radius * cos, py + radius * sin)
+                    }
+                };
+            }
+            remaining -= length;
+        }
+        (x + radius, y)
+    };
+
+    cr.save()?;
+    cr.set_line_cap(cairo::LineCap::Round);
+    rounded(cr, x, y, w, h, radius);
+    cr.set_line_width(stroke * 2.2);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.05 * opacity);
+    cr.stroke_preserve()?;
+
+    let base = LinearGradient::new(x, y, x + w, y + h);
+    base.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.30 * opacity);
+    base.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.40 * opacity);
+    base.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.30 * opacity);
+    cr.set_line_width(stroke);
+    cr.set_source(base)?;
+    cr.stroke()?;
+
+    // Interpolate brightness along each chord. The base stroke covers the small
+    // joins while the glow uses far fewer Cairo strokes per refresh.
+    let segments = ((perimeter / 10.0) as u32).clamp(48, 128);
+    cr.set_line_cap(cairo::LineCap::Butt);
+    let brightness = |fraction: f64| {
+        let wave = 0.5 + 0.5 * (TAU * (fraction - phase)).cos();
+        let blend = wave * wave * (3.0 - 2.0 * wave);
+        opacity * (0.36 + 0.34 * wave) * (0.35 + 0.65 * blend)
+    };
+    let segment = perimeter / f64::from(segments);
+    let mut from = point(0.0);
+    for index in 0..segments {
+        let to = point(f64::from(index + 1) * segment);
+        let gradient = LinearGradient::new(from.0, from.1, to.0, to.1);
+        gradient.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, brightness(f64::from(index) / f64::from(segments)));
+        gradient.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, brightness(f64::from(index + 1) / f64::from(segments)));
+        cr.move_to(from.0, from.1);
+        cr.line_to(to.0, to.1);
+        cr.set_line_width(stroke);
+        cr.set_source(gradient)?;
+        cr.stroke()?;
+        from = to;
+    }
+    cr.restore()
 }
 
 pub(super) fn profile(root: &std::path::Path) -> PathBuf {
@@ -937,5 +1150,58 @@ impl Particle {
         cr.arc(x, y, self.radius, 0.0, TAU);
         cr.set_source_rgba(r, g, b, opacity);
         cr.fill()
+    }
+}
+
+#[cfg(test)]
+mod carousel_motion_tests {
+    use super::*;
+
+    #[test]
+    fn second_selection_leaves_first_tile_flush_with_viewport() {
+        let layout = Layout { height: DESIGN_HEIGHT };
+        let mut tiles = layout.tiles(CarouselPose::resting(1), 2, None);
+        let (first, Rect(left, _, width, _), _) = tiles.next().unwrap();
+        assert_eq!((first, left, width), (0, 0.0, TILE));
+        let (second, Rect(left, _, width, _), _) = tiles.next().unwrap();
+        assert_eq!((second, left, width), (1, TILE + GAP, SELECTED));
+    }
+
+    #[test]
+    fn rapid_retarget_inherits_pose_and_settles_art_on_the_final_selection() {
+        let start = Instant::now();
+        let first = CarouselMotion::new(CarouselPose::resting(0), 1, start, None, false);
+        let second_input = start + Duration::from_millis(93);
+        let previous = first.pose(second_input);
+        let second = CarouselMotion::new(previous, 2, second_input, Some(&first), false);
+        assert_eq!(second.pose(second_input).offset, previous.offset);
+        assert_eq!(second.pose(second_input).grow, previous.grow);
+        let sample = Duration::from_millis(1);
+        let incoming = previous.offset - first.pose(second_input - sample).offset;
+        let outgoing = second.pose(second_input + sample).offset - previous.offset;
+        assert!(incoming > 0.0 && outgoing > 0.0);
+        assert!((incoming - outgoing).abs() < incoming * 0.15);
+        let third_input = second_input + Duration::from_millis(93);
+        assert_eq!(second.detail_progress(third_input), 0.0);
+
+        let third = CarouselMotion::new(second.pose(third_input), 1, third_input, Some(&second), false);
+        let arrived = third_input + Duration::from_millis(145);
+        assert_eq!(third.pose(arrived).grow, CarouselPose::resting(1).grow);
+        assert_eq!(third.detail_progress(arrived), 0.0);
+        assert!(third.active(arrived));
+        let settled = third_input + Duration::from_millis(260);
+        assert_eq!(third.detail_progress(settled), 1.0);
+        assert!(third.active(settled));
+
+        let deadline = third_input + Duration::from_millis(250);
+        assert_eq!(third.backdrop_progress(deadline - sample), 0.0);
+        assert!(third.backdrop_progress(deadline + sample) > 0.0);
+        assert!(!third.active(deadline + Duration::from_millis(180)));
+
+        let reduced = CarouselMotion::new(previous, 2, second_input, None, true);
+        assert_eq!(reduced.pose(second_input).grow, CarouselPose::resting(2).grow);
+        let deadline = second_input + BACKDROP_SETTLE_DELAY;
+        assert_eq!(reduced.backdrop_progress(deadline - sample), 0.0);
+        assert_eq!(reduced.backdrop_progress(deadline), 1.0);
     }
 }

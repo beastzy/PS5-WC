@@ -62,3 +62,8 @@ files. Source, settings, captures, Steam data, and system packages stay in
 place. Use `./uninstall.sh --dry-run` to preview the files it will remove.
 If you used a custom `PS5_WC_SESSION_DIR` to install, use the same setting
 when uninstalling.
+
+The installer includes FFmpeg for recording and mpv for capture playback.
+On Fedora it uses ffmpeg-free. The recorder selects H.264 when available and
+otherwise uses FFmpeg's MPEG-4 encoder. Capture files and the replay buffer
+live inside the checkout's ignored state directory.

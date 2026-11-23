@@ -142,9 +142,9 @@ impl Home {
                 .unwrap_or(0);
         }
         self.library.games = catalog;
-        let was_library_tile = self.game == self.games.len().min(HOME_LIMIT);
+        let was_library_tile = self.game == self.games.len().min(HOME_LIMIT) + 1;
         self.games = games;
-        let end = self.games.len().min(HOME_LIMIT);
+        let end = self.games.len().min(HOME_LIMIT) + 1;
         self.game = if was_library_tile {
             end
         } else {
@@ -304,7 +304,7 @@ impl Home {
                 .iter()
                 .take(HOME_LIMIT)
                 .position(|game| game.id == entry.id)
-                .unwrap_or(0);
+                .map_or(0, |index| index + 1);
             self.library.revision = self.library.revision.wrapping_add(1);
             self.scene.invalidate_games();
             HomeAction::LaunchGame {
@@ -471,7 +471,7 @@ impl Home {
             cr.fill_preserve()?;
             cr.set_line_width(1.0);
             if focused {
-                cr.set_source_rgba(0.725, 0.812, 1.0, 0.72);
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
             } else {
                 cr.set_source_rgba(0.725, 0.78, 0.878, 0.18);
             }

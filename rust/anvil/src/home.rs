@@ -2,6 +2,8 @@
 mod audio;
 mod control;
 mod favorites;
+mod hubs;
+mod steam_achievements;
 mod intro;
 mod library;
 mod launch;
@@ -31,6 +33,7 @@ use smithay::{
 };
 
 use crate::render::CustomRenderElements;
+pub use crate::recording::RecordingAction;
 use crate::{state::Backend, AnvilState};
 
 use audio::{Audio, Cue};
@@ -81,6 +84,7 @@ enum Overlay {
     Control,
     Search,
     More,
+    Hubs,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
@@ -109,6 +113,14 @@ pub enum HomeAction {
     ToggleControl,
     OpenCreate,
     Capture,
+    Recording(RecordingAction),
+    PlayCapture(PathBuf),
+    SteamPage(String),
+    OpenDisplays,
+    PreviewDisplay(String, smithay::output::Mode),
+    FinishDisplay(bool),
+    SetVrr(String, bool),
+    Suspend,
     ResumeControl,
     ShowHome,
     RefreshSwitcher,
@@ -156,6 +168,7 @@ pub struct Home {
     action_focus: usize,
     header_focus: Option<HeaderItem>,
     carousel_motion: Option<CarouselMotion>,
+    orbit_started: Instant,
     last_frame_time: Option<Instant>,
     search: String,
     search_selection: usize,
@@ -183,17 +196,22 @@ pub struct Home {
     control_row: usize,
     control_windows: Vec<String>,
     control_close_window: bool,
-    control_card_focus: Option<usize>,
+    control_music_focused: bool,
     control_parent: Option<control::Panel>,
     control_message: Option<String>,
     services: services::Snapshot,
     service_requests: Option<Sender<services::Request>>,
     pub(crate) running_games: HashSet<String>,
     favorites: favorites::Favorites,
+    hubs: hubs::Hubs,
+    recording_manual: bool,
+    recording_replay: bool,
+    welcome_tile: Entry,
     games: Vec<Entry>,
     apps: Vec<Entry>,
     version: u64,
     art: HashMap<PathBuf, Option<ImageSurface>>,
+    media_art: VecDeque<PathBuf>,
     queued_art: HashSet<PathBuf>,
     art_requests: Option<Sender<PathBuf>>,
     art_revision: u64,
@@ -229,6 +247,7 @@ impl Home {
         }
         let profile = visual::profile(&root);
         let favorites = favorites::Favorites::read(&root);
+        let hubs = hubs::Hubs::load(&root);
         let mut games = steam_games(&root);
         let mut all_games = games.clone();
         sort_catalog(&mut all_games);
@@ -236,6 +255,13 @@ impl Home {
         let mut apps = ordered(&root, "app_order", all_apps.clone());
         favorites.prioritize(Page::Games, &mut games);
         favorites.prioritize(Page::Apps, &mut apps);
+        let welcome_tile = Entry {
+            id: String::new(),
+            label: "Welcome Hub".into(),
+            image: None,
+            hero: None,
+            logo: None,
+        };
         Self {
             root,
             visible: true,
@@ -261,6 +287,7 @@ impl Home {
             action_focus: 0,
             header_focus: None,
             carousel_motion: None,
+            orbit_started: Instant::now(),
             last_frame_time: None,
             search: String::new(),
             search_selection: 0,
@@ -288,17 +315,22 @@ impl Home {
             control_row: 0,
             control_windows: Vec::new(),
             control_close_window: false,
-            control_card_focus: None,
+            control_music_focused: false,
             control_parent: None,
             control_message: None,
             services: services::Snapshot::default(),
             service_requests: None,
             running_games: HashSet::new(),
             favorites,
+            hubs,
+            recording_manual: false,
+            recording_replay: false,
+            welcome_tile,
             games,
             apps,
             version: 0,
             art: HashMap::new(),
+            media_art: VecDeque::new(),
             queued_art: HashSet::new(),
             art_requests: None,
             art_revision: 0,
@@ -323,6 +355,7 @@ impl Home {
         self.overlay = Overlay::None;
         self.action_focus = 0;
         self.header_focus = None;
+        self.reset_welcome_focus();
         self.scale_menu = None;
         self.notice = None;
         self.changed();
@@ -345,7 +378,7 @@ impl Home {
         self.control_opened = None;
         self.control_panel = None;
         self.control_power = None;
-        self.control_card_focus = None;
+        self.control_music_focused = false;
         self.control_parent = None;
         self.control_message = None;
     }
@@ -382,7 +415,7 @@ impl Home {
 
     pub fn refresh(&mut self) {
         self.refresh_libraries();
-        self.game = self.game.min(self.games.len().min(HOME_LIMIT));
+        self.game = self.game.min(self.games.len().min(HOME_LIMIT) + 1);
         self.app = self.app.min(self.apps.len().min(HOME_LIMIT));
         self.search_selection = self
             .search_selection
@@ -407,6 +440,18 @@ impl Home {
         }
     }
 
+    fn carousel_count(&self) -> usize {
+        self.entries().len() + usize::from(self.page == Page::Games)
+    }
+
+    fn carousel_entry(&self, index: usize) -> Option<&Entry> {
+        if self.page == Page::Games {
+            if index == 0 { Some(&self.welcome_tile) } else { self.entries().get(index - 1) }
+        } else {
+            self.entries().get(index)
+        }
+    }
+
     fn search_indices(&self) -> Vec<usize> {
         let filter = self.search.trim().to_lowercase();
         self.entries()
@@ -420,6 +465,7 @@ impl Home {
     }
 
     fn open_page(&mut self, page: Page) {
+        self.reset_welcome_focus();
         let from_library = std::mem::take(&mut self.library.open);
         self.overlay = Overlay::None;
         self.scale_menu = None;
@@ -478,12 +524,13 @@ impl Home {
     fn press_header(&mut self, item: HeaderItem, sym: Keysym) -> HomeAction {
         match sym {
             Keysym::Left | Keysym::Right => {
-                let index = HEADER
+                let headers = HEADER;
+                let index = headers
                     .iter()
                     .position(|candidate| *candidate == item)
                     .unwrap_or(0);
                 let delta = if sym == Keysym::Left { -1 } else { 1 };
-                self.header_focus = Some(HEADER[bounded(index, delta, HEADER.len())]);
+                self.header_focus = Some(headers[bounded(index, delta, headers.len())]);
             }
             Keysym::Down | Keysym::Escape => self.header_focus = None,
             Keysym::Return | Keysym::KP_Enter | Keysym::space => return self.activate_header(item),
@@ -509,7 +556,7 @@ impl Home {
     fn close_overlay(&mut self) {
         self.overlay = Overlay::None;
         self.action_focus = 0;
-        self.set_selected(self.selected().min(self.entries().len()));
+        self.set_selected(self.selected().min(self.carousel_count()));
         self.changed();
     }
 
@@ -575,7 +622,12 @@ impl Home {
                     hide_home: true,
                 }
             }
-            (1, 3) => return HomeAction::run("systemctl", &["suspend"]),
+            (1, 3) => return HomeAction::Suspend,
+            (0, 4) => return HomeAction::OpenDisplays,
+            (5, 0) => self.open_welcome_hub(),
+            (5, 1) => self.customize_welcome(),
+            (5, 2) => self.open_collections(),
+            (5, 3) => self.open_gallery(),
             (4, 0) => {
                 self.reduced_motion = !self.reduced_motion;
                 self.carousel_motion = None;
@@ -613,6 +665,8 @@ impl Home {
             (0, 1) => GPUS[self.gpu].to_uppercase(),
             (0, 2) => format!("{:.1}x", self.menu_size),
             (0, 3) => self.menu_weight.to_string(),
+            (0, 4) => "Configure".into(),
+            (0, 5) => "SDR rendering".into(),
             (2, 0) => "Wayland · Smithay 0.7".into(),
             (2, 1) => option_env!("CONSOLE_DE_BUILD").unwrap_or("Local build").into(),
             (2, 2) => format!("{}×{}", self.resolution.0, self.resolution.1),
@@ -666,8 +720,16 @@ impl Home {
         }
         let sample = self.last_frame_time.map_or(now, |last| last.max(now));
         let previous = self.carousel_pose(sample);
-        self.carousel_motion = (!self.reduced_motion).then(|| CarouselMotion::new(previous, index, self.page, sample));
+        self.carousel_motion = Some(CarouselMotion::new(
+            previous,
+            index,
+            sample,
+            self.carousel_motion.as_ref(),
+            self.reduced_motion,
+        ));
         self.set_selected(index);
+        self.reset_welcome_focus();
+        if self.welcome_selected() { self.refresh_welcome(); }
         self.notice = None;
         self.changed();
     }
@@ -677,7 +739,7 @@ impl Home {
             let count = self.search_indices().len();
             self.set_selected(bounded(self.selected(), amount, count));
         } else {
-            let next = bounded(self.selected(), amount, self.entries().len() + 1);
+            let next = bounded(self.selected(), amount, self.carousel_count() + 1);
             self.select_tile(next, Instant::now());
             return;
         }
@@ -702,11 +764,20 @@ impl Home {
                     self.setting = 0;
                 }
             }
-            Keysym::Left if self.settings_options && (self.category == 4 || (self.category == 0 && self.setting > 0)) => {
+            Keysym::Left
+                if self.settings_options
+                    && (self.category == 4
+                        || (self.category == 0 && (1..=3).contains(&self.setting))) =>
+            {
                 return self.activate_setting(-1)
             }
             Keysym::Left => self.settings_options = false,
-            Keysym::Right if self.settings_options && matches!(self.category, 0 | 4) => return self.activate_setting(1),
+            Keysym::Right
+                if self.settings_options
+                    && (self.category == 4 || (self.category == 0 && self.setting <= 3)) =>
+            {
+                return self.activate_setting(1)
+            }
             Keysym::Right => self.settings_options = true,
             Keysym::Return | Keysym::KP_Enter | Keysym::space if self.settings_options => {
                 return self.activate_setting(1)
@@ -823,11 +894,13 @@ impl Home {
     pub(crate) fn animating(&self) -> bool {
         let now = Instant::now();
         self.launch_is_animating(now)
+            || (self.overlay == Overlay::Hubs && self.hub_progress(now) < 1.0)
             || (self.control_open() && self.control_progress(now) < 1.0)
             || (self.visible
                 && (!self.intro.done
                     || self.status.moving(now)
                     || self.library_animating(now)
+                    || self.carousel_orbit(now).is_some()
                     || self
                         .carousel_motion
                         .as_ref()
@@ -935,6 +1008,9 @@ impl Home {
     }
 
     fn press_inner(&mut self, sym: Keysym) -> HomeAction {
+        if self.overlay == Overlay::Hubs {
+            return self.press_hubs(sym);
+        }
         if self.overlay == Overlay::Control {
             return self.press_control(sym);
         }
@@ -1014,7 +1090,21 @@ impl Home {
                 _ => (),
             }
             if self.library.open {
-                return self.press_library(sym);
+                match sym {
+                    Keysym::c if self.page == Page::Games => {
+                        self.open_collections();
+                        return HomeAction::None;
+                    }
+                    Keysym::h if self.page == Page::Games => {
+                        self.open_game_hub();
+                        return HomeAction::None;
+                    }
+                    Keysym::g => {
+                        self.open_gallery();
+                        return HomeAction::None;
+                    }
+                    _ => return self.press_library(sym),
+                }
             }
             if let Some(item) = self.header_focus {
                 return self.press_header(item, sym);
@@ -1023,6 +1113,7 @@ impl Home {
                 return self.press_settings(sym);
             }
         }
+        if let Some(action) = self.press_welcome(sym) { return action; }
         match sym {
             Keysym::Escape => {
                 if self.overlay != Overlay::None {
@@ -1035,9 +1126,17 @@ impl Home {
             Keysym::F5 => self.refresh(),
             Keysym::F1 => return HomeAction::ToggleControl,
             Keysym::l if self.overlay == Overlay::None => self.open_library(),
+            Keysym::c if self.overlay == Overlay::None && self.page == Page::Games => {
+                self.open_collections()
+            }
+            Keysym::w if self.overlay == Overlay::None => self.open_welcome_hub(),
+            Keysym::g if self.overlay == Overlay::None => self.open_gallery(),
+            Keysym::h if self.overlay == Overlay::None && self.page == Page::Games => {
+                self.open_game_hub()
+            }
             Keysym::Menu if self.overlay == Overlay::None => self.action_menu(),
             Keysym::Down if self.overlay == Overlay::None => {
-                if self.action_focus == 0 && self.selected() < self.entries().len() {
+                if self.action_focus == 0 && self.selected() < self.carousel_count() {
                     self.action_focus = 1;
                     self.changed();
                 }
@@ -1099,6 +1198,9 @@ impl Home {
     }
 
     fn click_inner(&mut self, x: f64, y: f64, now: Instant) -> HomeAction {
+        if self.overlay == Overlay::Hubs {
+            return self.click_hubs(x * WIDTH, y * HEIGHT);
+        }
         let entrance = self.intro_at(now).and_then(|phase| phase.entrance);
         if self.overlay == Overlay::Control {
             let layout = Layout {
@@ -1169,19 +1271,20 @@ impl Home {
                 return self.activate_setting(1);
             }
         } else {
+            if let Some(action) = self.click_welcome(layout, x, y) { return action; }
             let selected = self.selected();
             if let Some((index, _, _)) = layout
-                .tiles(self.carousel_pose(now), self.entries().len(), entrance)
+                .tiles(self.carousel_pose(now), self.carousel_count(), entrance)
                 .find(|(_, rect, _)| rect.contains(x, y))
             {
                 self.select_tile(index, now);
                 self.action_focus = 0;
                 self.changed();
-                if selected == index || index == self.entries().len() {
+                if selected == index || index == self.carousel_count() {
                     return self.activate();
                 }
             }
-            if self.entries().get(selected).is_some() {
+            if !self.welcome_selected() && self.carousel_entry(selected).is_some() {
                 let (action, more) = layout.buttons(self.info_center());
                 if action.contains(x, y) {
                     return self.activate();
@@ -1204,6 +1307,14 @@ impl Home {
                 self.toggle_favorite();
                 HomeAction::None
             }
+            2 if self.page == Page::Games => {
+                self.open_game_hub();
+                HomeAction::None
+            }
+            3 if self.page == Page::Games => {
+                self.open_collections();
+                HomeAction::None
+            }
             _ => {
                 self.open_library();
                 HomeAction::None
@@ -1221,7 +1332,11 @@ impl Home {
         } else {
             selected
         };
-        let Some(item) = self.entries().get(index) else {
+        if self.welcome_selected() {
+            return self.press_welcome(Keysym::Return).unwrap_or(HomeAction::None);
+        }
+        let item = if self.overlay == Overlay::Search { self.entries().get(index) } else { self.carousel_entry(index) };
+        let Some(item) = item else {
             self.open_library();
             return HomeAction::None;
         };
@@ -1287,16 +1402,28 @@ impl Home {
 
     pub fn save_preview(&mut self, file: &Path, view: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.page = match view {
-            "welcome" | "games" | "control" => Page::Games,
+            "welcome" | "games" | "control" | "hub" | "gallery" | "welcome-hub" | "collections"
+            | "displays" => Page::Games,
             "apps" => Page::Apps,
             "settings" => Page::Settings,
             _ => {
                 return Err(format!(
-                    "Unknown view {view:?}. Choose welcome, games, apps, settings, or control."
+                    "Unknown view {view:?}. Choose welcome, games, apps, settings, control, hub, collections, gallery, welcome-hub, or displays."
                 )
                 .into())
             }
         };
+        match view {
+            "hub" => { self.game = 1; self.load_welcome_preview(); self.open_game_hub(); }
+            "gallery" => {
+                self.update_media(crate::capture::media_library(&self.root));
+                self.open_gallery();
+            }
+            "welcome-hub" => { self.open_welcome_hub(); self.load_welcome_preview(); }
+            "collections" => self.open_collections(),
+            "displays" => self.display_page(Vec::new()),
+            _ => (),
+        }
         let time = Local::now().format("%H:%M").to_string();
         let surface = ImageSurface::create(Format::ARgb32, 2880, 1800)?;
         let cr = Context::new(&surface)?;
@@ -1317,7 +1444,23 @@ impl Home {
         Ok(())
     }
 
+    fn track_media_art(&mut self, path: &Path) {
+        if !path.starts_with(self.root.join("state/screenshots"))
+            && !path.starts_with(self.root.join("state/recordings"))
+        {
+            return;
+        }
+        self.media_art.retain(|cached| cached != path);
+        self.media_art.push_back(path.to_owned());
+        while self.media_art.len() > 6 {
+            if let Some(old) = self.media_art.pop_front() {
+                self.art.remove(&old);
+            }
+        }
+    }
+
     fn art(&mut self, path: &Path) -> Option<ImageSurface> {
+        self.track_media_art(path);
         if let Some(image) = self.art.get(path) {
             return image.clone();
         }
@@ -1342,6 +1485,9 @@ impl Home {
         time: &str,
         now: Instant,
     ) -> Result<(), cairo::Error> {
+        if self.visible && self.overlay == Overlay::Hubs {
+            return self.paint_hubs(cr, layout);
+        }
         if self.visible {
             if self.overlay == Overlay::Search {
                 self.paint_warm_gradient(cr, layout)?;
@@ -1356,7 +1502,7 @@ impl Home {
         match self.overlay {
             Overlay::Search => self.paint_search(cr)?,
             Overlay::More => self.paint_more(cr)?,
-            Overlay::None | Overlay::Control => (),
+            Overlay::None | Overlay::Control | Overlay::Hubs => (),
         }
         if let Some(notice) = &self.notice {
             pill(cr, 765.0, 84.0, 475.0, 49.0, (0.03, 0.05, 0.12, 0.93))?;
@@ -1380,7 +1526,7 @@ impl Home {
         if selected {
             rounded(cr, x - 3.0, y - 3.0, width + 6.0, width + 6.0, 19.0);
             cr.set_line_width(1.5);
-            cr.set_source_rgba(0.78, 0.83, 1.0, 0.8);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.8);
             cr.stroke()?;
         }
         if let Some(art) = item
@@ -1462,7 +1608,12 @@ impl Home {
             "Unpin from Home"
         } else { "Pin to Home" };
         let mut labels = vec![action, pin];
-        if !self.library.open { labels.push("Open Library"); }
+        if self.page == Page::Games {
+            labels.extend(["Game Hub", "Collections"]);
+        }
+        if !self.library.open {
+            labels.push("Open Library");
+        }
         labels
     }
 
@@ -1534,6 +1685,8 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     state.home.set_audio_active(active);
     status::monitor(state);
     services::install(state);
+    hubs::install(state);
+    crate::recording::install(state);
     crate::capture::install(state);
     let (games, updates) = channel::<(u64, Vec<Entry>)>();
     if state.handle.insert_source(updates, |event, _, state| {
@@ -1562,6 +1715,7 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
             let surface = image.and_then(|(w, h, stride, data)| {
                 ImageSurface::create_for_data(data, Format::ARgb32, w, h, stride).ok()
             });
+            state.home.track_media_art(&path);
             state.home.art.insert(path, surface);
             state.home.art_revision = state.home.art_revision.wrapping_add(1);
             state.home.changed();
@@ -1587,6 +1741,9 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     .map(|path| home.asset(path))
     .collect::<Vec<_>>();
     files.push(home.profile.clone());
+    if let Some(wallpaper) = home.welcome_wallpaper_path() {
+        files.push(wallpaper);
+    }
     files.extend(CONTROL.into_iter().map(|item| home.asset(item.icon())));
     for entry in home
         .games
@@ -1620,10 +1777,17 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     });
 }
 
-const SETTINGS: [(&str, &[&str]); 5] = [
+const SETTINGS: [(&str, &[&str]); 6] = [
     (
         "Display",
-        &["Display Scale", "GPU", "Menu Font Size", "Menu Font Weight"],
+        &[
+            "Display Scale",
+            "GPU",
+            "Menu Font Size",
+            "Menu Font Weight",
+            "Screen and Video",
+            "HDR",
+        ],
     ),
     ("System", &["Log Out", "Shut Down", "Terminal", "Suspend"]),
     ("About", &["PS5-WC", "Installed Build", "Resolution"]),
@@ -1631,7 +1795,23 @@ const SETTINGS: [(&str, &[&str]); 5] = [
         "Performance",
         &["System Load", "System Memory", "DE Process Memory", "Process ID"],
     ),
-    ("Accessibility", &["Reduced Motion", "High Contrast", "Controller Confirm Button"]),
+    (
+        "Accessibility",
+        &[
+            "Reduced Motion",
+            "High Contrast",
+            "Controller Confirm Button",
+        ],
+    ),
+    (
+        "Home",
+        &[
+            "Welcome Hub",
+            "Customize Welcome Hub",
+            "Collections",
+            "Media Gallery",
+        ],
+    ),
 ];
 
 fn read_choice<T: Copy + PartialEq + std::str::FromStr>(
@@ -1790,11 +1970,22 @@ fn move_to_front(entries: &mut [Entry], index: usize) -> bool {
     true
 }
 
-fn steam_games(root: &Path) -> Vec<Entry> {
+fn steam_directory() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-    let Some(steam) = data.map(|dir| dir.join("Steam")) else {
+        .unwrap_or_else(|| home.join(".local/share"));
+    [
+        data.join("Steam"),
+        home.join(".steam/steam"),
+        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+    ]
+    .into_iter()
+    .find(|path| path.is_dir())
+}
+
+fn steam_games(root: &Path) -> Vec<Entry> {
+    let Some(steam) = steam_directory() else {
         return Vec::new();
     };
     let mut libraries = vec![steam.clone()];

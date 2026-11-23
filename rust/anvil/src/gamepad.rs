@@ -79,7 +79,11 @@ fn dispatch<B: Backend>(state: &mut AnvilState<B>, action: PadAction) {
         PadAction::Create => HomeAction::OpenCreate,
         PadAction::Key(key) if owns_gamepad(state) => state.home.press_gamepad(key),
         PadAction::RedKey(code) if owns_red_gamepad(state) => {
-            let Some(keyboard) = state.seat.get_keyboard() else { return };
+            let Some(keyboard) = state.seat.get_keyboard() else {
+                return;
+            };
+            let media = matches!(keyboard.current_focus(), Some(KeyboardFocusTarget::Window(window)) if window.user_data().get::<crate::apps::MediaWindow>().is_some());
+            let code = if media && code == 28 { 57 } else { code };
             let time = state.clock.now().as_millis();
             // Smithay takes XKB keycodes, which are eight above evdev codes.
             for direction in [KeyState::Pressed, KeyState::Released] {
@@ -393,7 +397,7 @@ fn owns_red_gamepad<B: Backend>(state: &AnvilState<B>) -> bool {
     state.controller_active && !state.home.uses_keyboard() && state.home.launch.is_none()
         && matches!(
             state.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus()),
-            Some(KeyboardFocusTarget::Window(window)) if window.user_data().get::<RedWindow>().is_some()
+            Some(KeyboardFocusTarget::Window(window)) if window.user_data().get::<RedWindow>().is_some() || window.user_data().get::<crate::apps::MediaWindow>().is_some()
         )
 }
 

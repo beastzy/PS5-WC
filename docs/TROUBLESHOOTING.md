@@ -36,3 +36,18 @@ check that the user can open the controller's input device on that seat.
 Run `pactl info` to confirm a PulseAudio or PipeWire-Pulse server is
 available. Media playback controls use `playerctl` and an MPRIS-capable
 player.
+
+## Recording and display settings
+
+If recording stops, check state/recording.log. A resolution change ends the
+current recording, which must then be restarted. The encoder stores completed
+files with an .mp4 extension and keeps unfinished output as .part.mp4.
+
+Audio recording needs a working PulseAudio service or PipeWire's PulseAudio
+compatibility service. Without a default output monitor, recordings contain
+video only. Playback uses mpv. The installer provides both FFmpeg and mpv.
+
+Resolution and refresh-rate changes require a native DRM session. A nested
+preview uses its host desktop's output configuration. HDR output and physical
+controller wake remain pending. Test suspend and resume in the actual login
+session to check the machine's graphics, input, and audio drivers together.

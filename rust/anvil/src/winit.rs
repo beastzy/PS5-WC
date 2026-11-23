@@ -256,7 +256,8 @@ pub fn run_winit() {
 
     let mut next_frame = Instant::now();
     let mut check_monitor_at = next_frame;
-    let mut last_cursor_visible = None;
+    state.backend_data.backend.window().set_cursor_visible(false);
+    let mut last_cursor_visible = Some(false);
     let mut last_submit: Option<Instant> = None;
     while state.running.load(Ordering::SeqCst) {
         let now = Instant::now();
@@ -293,6 +294,7 @@ pub fn run_winit() {
             let animation_time = now + until_present;
             state.pre_repaint(&output, frame_target);
 
+            let pointer_visible = state.pointer_recently_moved();
             let backend = &mut state.backend_data.backend;
 
             // draw the cursor as relevant
@@ -304,9 +306,12 @@ pub fn run_winit() {
             if reset {
                 state.cursor_status = CursorImageStatus::default_named();
             }
-            let cursor_visible = !matches!(state.cursor_status, CursorImageStatus::Surface(_));
-
-            pointer_element.set_status(state.cursor_status.clone());
+            let cursor_visible = pointer_visible && matches!(state.cursor_status, CursorImageStatus::Named(_));
+            pointer_element.set_status(if pointer_visible {
+                state.cursor_status.clone()
+            } else {
+                CursorImageStatus::Hidden
+            });
 
             #[cfg(feature = "debug")]
             let fps = state.backend_data.fps.avg().round() as u32;
@@ -415,10 +420,16 @@ pub fn run_winit() {
                     _ => unreachable!(),
                 });
 
-                if res.is_ok() && capture.pending.is_some() {
+                if res.is_ok() && capture.needed() {
                     if let Some(mode) = output.current_mode() {
                         // The host surface already has the correct orientation.
-                        if let Err(error) = capture.read(renderer, &fb, smithay::utils::Size::from((mode.size.w, mode.size.h)), Transform::Normal) {
+                        if let Err(error) = capture.read(
+                            renderer,
+                            &fb,
+                            smithay::utils::Size::from((mode.size.w, mode.size.h)),
+                            Transform::Normal,
+                        ) {
+                            capture.recording.cancel();
                             home.capture_complete(Err(error));
                         }
                     }

@@ -5,11 +5,12 @@
 ![Rust](https://img.shields.io/badge/built_with-Rust-b7410e)
 ![GDM and SDDM](https://img.shields.io/badge/login-GDM%20%2F%20SDDM-444c56)
 
-**A controller-first Linux desktop with a console-style dashboard, built into a native Wayland compositor.**
+**A controller-first Wayland desktop environment for Linux.**
 
-PS5-WC uses Smithay for display, window, and input management. Games, Apps,
-Settings, and Control Center are drawn by the compositor. It can start
-directly from GDM, SDDM, or a Linux TTY, and it also has a nested preview mode.
+PS5-WC is a Wayland compositor with an integrated desktop shell. It uses
+Smithay for display, window, and input management and renders Games, Apps,
+Settings, and Control Center directly. Start it from GDM, SDDM, a Linux TTY,
+or in nested preview mode.
 
 [Install](#install) · [Demos and screenshots](#demos-and-screenshots) · [Controls](docs/CONTROLS.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
@@ -70,6 +71,14 @@ the changes.
   transition while games start.
 - Control Center with a window Switcher, audio and microphone controls,
   media playback controls, and screenshots.
+- Steam achievement progress on the Games carousel and in Game Hubs, with
+  playtime, collections, and per-game display presets.
+- Create with screenshots, manual recording, an opt-in replay buffer, and
+  a Media Gallery with fullscreen playback.
+- Per-output resolution and refresh selection with timed rollback, plus
+  VRR controls on supporting native outputs.
+- Welcome Hub with recent playtime, Steam downloads, achievements, controller
+  battery, capture previews, and customizable widgets.
 - Game suspension and audio muting on Home, with Continue and Switcher
   resuming the same game.
 - Native Wayland and XDG Shell applications, XWayland for X11 applications

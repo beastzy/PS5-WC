@@ -248,6 +248,22 @@ fn run(root: PathBuf, receiver: mpsc::Receiver<Message>) {
             let mut data = vec![0.0; (track.info.frames * i64::from(track.info.channels)) as usize];
             let got = track.read(&mut data);
             data.truncate(got);
+            if cue == Cue::Move {
+                let channels = track.info.channels as usize;
+                let rate = track.info.sample_rate as usize;
+                // Keep the audible part of the tick and let the tapered tail
+                // finish before another tick, even during held navigation.
+                data.truncate(rate * 140 / 1000 * channels);
+                let frame_count = data.len() / channels;
+                let attack = (rate * 2 / 1000).max(1);
+                let release = (rate * 12 / 1000).max(1);
+                for (index, frame) in data.chunks_exact_mut(channels).enumerate() {
+                    let fade_in = index as f32 / attack as f32;
+                    let fade_out = (frame_count - 1 - index) as f32 / release as f32;
+                    let gain = fade_in.min(fade_out).min(1.0);
+                    frame.iter_mut().for_each(|sample| *sample *= gain);
+                }
+            }
             Some((
                 cue,
                 Effect {
@@ -302,7 +318,13 @@ fn run(root: PathBuf, receiver: mpsc::Receiver<Message>) {
                 }
             }
             if let Some(stream) = streams.get(&cue) {
-                unsafe { SDL_ClearAudioStream(stream.0.as_ptr()) };
+                if cue == Cue::Move {
+                    if unsafe { SDL_GetAudioStreamQueued(stream.0.as_ptr()) } > 0 {
+                        continue;
+                    }
+                } else {
+                    unsafe { SDL_ClearAudioStream(stream.0.as_ptr()) };
+                }
                 stream.append(&effect.data);
                 unsafe { SDL_FlushAudioStream(stream.0.as_ptr()) };
                 tracing::debug!(?cue, "Queued Console DE sound");

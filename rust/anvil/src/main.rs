@@ -36,7 +36,7 @@ fn main() {
     let arg = args.next().and_then(|arg| arg.into_string().ok());
     if arg.as_deref() == Some("--render-home") {
         let Some(file) = args.next() else {
-            eprintln!("Usage: ps5-wc --render-home PATH [welcome|games|apps|settings|control]");
+            eprintln!("Usage: ps5-wc --render-home PATH [welcome|games|apps|settings|control|hub|collections|gallery|welcome-hub|displays]");
             std::process::exit(2);
         };
         let view = args.next();

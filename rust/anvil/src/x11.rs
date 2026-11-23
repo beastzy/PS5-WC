@@ -294,6 +294,7 @@ pub fn run_x11() {
     info!("Initialization completed, starting the main loop.");
 
     let mut pointer_element = PointerElement::default();
+    window.set_cursor_visible(false);
 
     while state.running.load(Ordering::SeqCst) {
         if state.backend_data.render {
@@ -307,6 +308,7 @@ pub fn run_x11() {
                     .unwrap_or_default();
             state.pre_repaint(&output, frame_target);
 
+            let pointer_visible = state.pointer_recently_moved();
             let backend_data = &mut state.backend_data;
             // We need to borrow everything we want to refer to inside the renderer callback otherwise rustc is unhappy.
             #[cfg(feature = "debug")]
@@ -343,7 +345,8 @@ pub fn run_x11() {
             if reset {
                 state.cursor_status = CursorImageStatus::default_named();
             }
-            let cursor_visible = !matches!(state.cursor_status, CursorImageStatus::Surface(_));
+            let cursor_visible = pointer_visible
+                && matches!(state.cursor_status, CursorImageStatus::Named(_));
 
             let scale = Scale::from(output.current_scale().fractional_scale());
             let cursor_hotspot = if let CursorImageStatus::Surface(ref surface) = state.cursor_status {
@@ -361,7 +364,11 @@ pub fn run_x11() {
             };
             let cursor_pos = state.pointer.current_location();
 
-            pointer_element.set_status(state.cursor_status.clone());
+            pointer_element.set_status(if pointer_visible {
+                state.cursor_status.clone()
+            } else {
+                CursorImageStatus::Hidden
+            });
             elements.extend(
                 pointer_element.render_elements(
                     &mut backend_data.renderer,
