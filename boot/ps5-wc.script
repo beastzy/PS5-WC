@@ -83,12 +83,17 @@ fun normal() {
 }
 
 fun display_message(text) {
+    if (text == "Welcome") {
+        if (frame < 0) global.frame = 0;
+        return;
+    }
     message.SetImage(Image.Text(text, 1, 1, 1));
     message.SetPosition(Window.GetX() + 24, Window.GetY() + Window.GetHeight() * 0.87, 9);
     message.SetOpacity(1);
 }
 
 fun hide_message(text) {
+    if (text == "Welcome") return;
     message.SetOpacity(0);
 }
 

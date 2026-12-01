@@ -177,19 +177,7 @@ impl Home {
         let dialog = self.update_dialog.take();
         self.changed();
         if let Some(Dialog::Available { revision, .. }) = dialog.filter(|_| install) {
-            HomeAction::Command {
-                program: "foot".into(),
-                arguments: vec![
-                    "--hold".into(),
-                    self.root
-                        .join("bin/ps5-wc-updates")
-                        .to_string_lossy()
-                        .into_owned(),
-                    "apply".into(),
-                    revision,
-                ],
-                hide_home: true,
-            }
+            HomeAction::InstallUpdate(revision)
         } else {
             HomeAction::None
         }
@@ -290,15 +278,10 @@ mod tests {
 
         home.update_dialog = Some(available());
         assert!(matches!(home.press_update(Keysym::Right), HomeAction::None));
-        let HomeAction::Command {
-            program, arguments, ..
-        } = home.press_update(Keysym::Return)
-        else {
+        let HomeAction::InstallUpdate(revision) = home.press_update(Keysym::Return) else {
             panic!("confirming Update should launch the installer");
         };
-        assert_eq!(program, "foot");
-        assert_eq!(arguments[2], "apply");
-        assert_eq!(arguments[3], "a".repeat(40));
+        assert_eq!(revision, "a".repeat(40));
 
         home.update_dialog = Some(Dialog::Current);
         assert!(matches!(home.press_update(Keysym::Return), HomeAction::None));

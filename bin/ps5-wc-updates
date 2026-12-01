@@ -116,12 +116,36 @@ def apply_update(expected):
     return subprocess.run([ROOT / "install.sh", *options], cwd=ROOT).returncode
 
 
+def answer(prompt):
+    try:
+        return input(prompt).strip().lower()
+    except EOFError:
+        return ""
+
+
+def finish_interactive(status):
+    if status:
+        answer("Update failed. Press Enter to return to PS5-WC.")
+        return status
+
+    while True:
+        choice = answer("Update installed. Reboot now? [y/N] ")
+        if choice in ("", "n", "no"):
+            return 0
+        if choice in ("y", "yes"):
+            reboot = subprocess.run(["systemctl", "reboot"], check=False)
+            if reboot.returncode:
+                answer("Could not reboot. Press Enter to return to PS5-WC.")
+            return reboot.returncode
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("configure", "check", "apply"))
     parser.add_argument("revision", nargs="?")
     parser.add_argument("--quiet", action="store_true", help="only print when an update is available")
     parser.add_argument("--revision-only", action="store_true", help="print only the available revision")
+    parser.add_argument("--interactive", action="store_true", help="offer to reboot after installing")
     args = parser.parse_args()
     try:
         if args.action == "configure":
@@ -132,11 +156,12 @@ if __name__ == "__main__":
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise ValueError("An update is already running.") from None
-                sys.exit(apply_update(args.revision))
+                installed = apply_update(args.revision)
+            sys.exit(finish_interactive(installed) if args.interactive else installed)
         sys.exit(check(args.quiet, args.revision_only))
     except ValueError as error:
         print(f"PS5-WC update: {error}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(finish_interactive(1) if args.interactive else 1)
     except (OSError, KeyError, subprocess.SubprocessError):
         print("Could not access the PS5-WC install source or upstream branch.", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(finish_interactive(1) if args.interactive else 1)

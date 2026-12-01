@@ -131,6 +131,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         match action {
             HomeAction::None => {}
             HomeAction::CheckUpdates => crate::home::updates::check(self),
+            HomeAction::InstallUpdate(revision) => self.install_update(&revision),
             HomeAction::OpenDisplays => {
                 let displays = self.console_displays();
                 self.home.display_page(displays);
@@ -361,18 +362,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 arguments,
                 hide_home,
             } => {
-                let mut command = Command::new(&program);
-                command
-                    .args(arguments)
-                    .env_remove("WAYLAND_SOCKET")
-                    .env_remove("DISPLAY");
-                if let Some(socket) = &self.socket_name {
-                    command.env("WAYLAND_DISPLAY", socket);
-                }
-                #[cfg(feature = "xwayland")]
-                if let Some(display) = self.xdisplay {
-                    command.env("DISPLAY", format!(":{display}"));
-                }
+                let mut command = self.client_command(&program);
+                command.args(arguments);
                 match command.spawn() {
                     Ok(mut child) => {
                         if hide_home {
@@ -388,6 +379,46 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     }
                 }
             }
+        }
+    }
+
+    fn client_command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command.env_remove("WAYLAND_SOCKET").env_remove("DISPLAY");
+        if let Some(socket) = &self.socket_name {
+            command.env("WAYLAND_DISPLAY", socket);
+        }
+        #[cfg(feature = "xwayland")]
+        if let Some(display) = self.xdisplay {
+            command.env("DISPLAY", format!(":{display}"));
+        }
+        command
+    }
+
+    fn install_update(&mut self, revision: &str) {
+        use smithay::reexports::calloop::channel::{channel, Event};
+
+        let (done, receive) = channel::<()>();
+        if self.handle.insert_source(receive, |event, _, state| {
+            if matches!(event, Event::Msg(())) {
+                state.show_console_home();
+            }
+        }).is_err() {
+            self.home.show_error("Could not watch the update installer.".into());
+            return;
+        }
+        let helper = self.home.root.join("bin/ps5-wc-updates");
+        let mut command = self.client_command("foot");
+        command.arg(helper).args(["apply", revision, "--interactive"]);
+        match command.spawn() {
+            Ok(mut child) => {
+                self.home.hide();
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                    let _ = done.send(());
+                });
+            }
+            Err(error) => self.home.show_error(format!("Could not open the update terminal: {error}")),
         }
     }
 

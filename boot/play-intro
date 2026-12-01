@@ -7,7 +7,9 @@ plymouth --ping || {
 }
 [ ! -e /run/ps5-wc-boot-played ] || exit 0
 plymouth show-splash || exit 0
-plymouth update --status=ps5-wc-startup || exit 0
+# The daemon drops update-status events before its renderer is ready.
+# Display messages are retained and replayed as soon as the theme loads.
+plymouth display-message --text=Welcome || exit 0
 printf '%s\n' 'Starting the PS5-WC boot animation and music.'
 
 # Play directly through ALSA since the user's audio session starts after login.
@@ -19,6 +21,8 @@ audio=$!
 sleep 6
 wait "$audio" || printf '%s\n' 'PS5-WC boot music could not complete on the selected ALSA device.' >&2
 if plymouth --ping; then
+    plymouth hide-message --text=Welcome || :
     umask 022
     : > /run/ps5-wc-boot-played
+    printf '%s\n' 'PS5-WC boot intro finished. Handing the display to the login manager.'
 fi

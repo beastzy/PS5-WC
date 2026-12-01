@@ -123,6 +123,7 @@ pub enum HomeAction {
     SetVrr(String, bool),
     Suspend,
     CheckUpdates,
+    InstallUpdate(String),
     ResumeControl,
     ShowHome,
     RefreshSwitcher,

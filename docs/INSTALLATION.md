@@ -105,8 +105,10 @@ The installer records the upstream repository, branch and installed commit. In a
 To check immediately from the desktop, open **Settings → System → Updates**.
 If an update is available, choose **Update** to run the installer in a
 terminal. It may ask for your sudo password. The updater uses the recorded
-upstream branch and requires a clean checkout that can fast-forward. Sign
-out and back in after installation to load the new build.
+upstream branch and requires a clean checkout that can fast-forward.
+After installation, choose whether to reboot. Choosing No closes the
+update terminal and returns to the PS5-WC dashboard. The next sign-in
+loads the new build.
 
 From the installed branch, run `git pull --ff-only` and then `./install.sh --skip-deps`. Run the installer
 without that option when the update requires new packages.
