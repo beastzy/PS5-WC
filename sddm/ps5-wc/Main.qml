@@ -43,6 +43,50 @@ Rectangle {
         sddm.login(name, password.text, sessions.currentIndex)
         password.clear()
     }
+    function controllerAction(action) {
+        if (busy || powerMenu.opened) return
+        if (action === "back") {
+            if (sessions.activeFocus)
+                (signing ? password : picker).forceActiveFocus()
+            else if (signing)
+                back()
+            return
+        }
+        if (sessions.activeFocus) {
+            if (action === "left") sessions.decrementCurrentIndex()
+            if (action === "right") sessions.incrementCurrentIndex()
+            if (action === "select" || action === "up")
+                (signing ? password : picker).forceActiveFocus()
+            return
+        }
+        if (action === "down") {
+            sessions.forceActiveFocus()
+        } else if (signing) {
+            if (action === "select") {
+                if (manual.activeFocus) password.forceActiveFocus()
+                else if (password.text.length > 0) submit()
+                else password.forceActiveFocus()
+            }
+        } else {
+            if (action === "left") selection = Math.max(0, selection - 1)
+            if (action === "right") selection = Math.min(users.count, selection + 1)
+            if (action === "select") choose(selection)
+        }
+    }
+
+    Loader {
+        id: controller
+        // The installed theme contains the compiled plugin. Source previews
+        // can also run without it.
+        source: typeof config !== "undefined" && config.boolValue("ControllerEnabled")
+                ? "ControllerBridge.qml" : ""
+        onLoaded: item.active = Qt.binding(() => root.Window.window !== null
+                                                  && root.Window.window.active)
+    }
+    Connections {
+        target: controller.item
+        function onAction(name) { root.controllerAction(name) }
+    }
     Connections {
         target: sddm
         function onLoginFailed() {
@@ -219,7 +263,7 @@ Rectangle {
             anchors.rightMargin: 52 * root.u
             anchors.verticalCenter: power.verticalCenter
             color: "#d4d5d8"
-            text: qsTr("↵   Select")
+            text: controller.item && controller.item.connected ? qsTr("✕   Select") : qsTr("↵   Select")
             font.pixelSize: 19 * root.u
         }
         ActionButton {

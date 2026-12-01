@@ -76,7 +76,7 @@ install_dependencies() {
                 ;;
             debian|ubuntu|linuxmint|pop)
                 set --
-                if [ "$theme" = yes ]; then set -- sddm qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript libqt6svg6; fi
+                if [ "$theme" = yes ]; then set -- sddm qt6-base-dev qt6-declarative-dev qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript libqt6svg6; fi
                 run sudo apt-get update
                 run sudo apt-get install -y build-essential pkg-config curl ca-certificates \
                     libwayland-dev libxkbcommon-dev libudev-dev libdrm-dev libdisplay-info-dev libgbm-dev libegl-dev \
@@ -88,7 +88,7 @@ install_dependencies() {
                 ;;
             fedora|nobara)
                 set --
-                if [ "$theme" = yes ]; then set -- sddm qt6-qtdeclarative qt6-qtsvg; fi
+                if [ "$theme" = yes ]; then set -- sddm gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg; fi
                 run sudo dnf install -y gcc pkgconf-pkg-config curl ca-certificates \
                     wayland-devel libxkbcommon-devel systemd-devel libdrm-devel libdisplay-info-devel mesa-libgbm-devel \
                     libglvnd-devel libinput-devel libseat-devel libevdev-devel pixman-devel \

@@ -48,6 +48,14 @@ desktop, use `./start --nested`.
 
 When SDDM is installed, the beta installer offers the PS5-WC theme to everyone at the login screen. Use `./install.sh --no-sddm-theme` for the desktop session alone. Use `./install.sh --sddm-theme` to request SDDM and its theme dependencies explicitly. Choosing SDDM as the system display manager is a separate distribution setting. On machines using GDM, PS5-WC Beta still appears in the GDM session picker.
 
+In the SDDM profile picker, use the D-pad to choose a profile and Cross/A
+to select it. Press Down to focus the desktop session picker, then Left or
+Right to choose a session and Cross/A to confirm. Circle/B goes back. Enter
+your Linux password with the keyboard, then press Cross/A or Enter to sign in.
+The controller must already be paired or plugged in and accessible to the
+active SDDM seat. For `--skip-deps`, provide the Qt 6 QML development tools,
+SDL3 development files, pkg-config, and a C++17 compiler.
+
 ## Update or remove
 
 The installer records the upstream repository, branch and installed commit. In a native PS5-WC session the first check runs after 30 seconds, then every six hours. An available update appears in **Control Center → Notifications**. Offline checks retry after 15 minutes. You can also run `./bin/ps5-wc-updates check` from the checkout. Detached-commit installations have no branch to follow.

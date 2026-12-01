@@ -55,11 +55,19 @@ def main():
             parser.exit(1, f"Incomplete theme in {source}.\n")
         new_files = {str(f.relative_to(source)) for f in source.rglob("*") if f.is_file()}
         with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "controller"
+            if args.dry_run:
+                print("Would build the Qt 6 controller plugin with SDL3.")
+            else:
+                subprocess.run(["sh", root / "sddm/controller/build", build], check=True)
+            plugin = "controller/libps5wccontroller.so"
+            new_files.add(plugin)
             manifest = Path(tmp) / "manifest"
             manifest.write_text(owner + "\n" + "\n".join(sorted(old_files | new_files)) + "\n")
             run("install", "-Dm644", "--", manifest, marker)
             for name in sorted(new_files):
-                run("install", "-Dm644", "--", source / name, dest / name)
+                file = build / Path(name).name if name == plugin else source / name
+                run("install", "-Dm644", "--", file, dest / name)
             manifest.write_text(owner + "\n" + "\n".join(sorted(new_files)) + "\n")
             run("install", "-m644", "--", manifest, marker)
             conf = Path(tmp) / "theme.conf"
