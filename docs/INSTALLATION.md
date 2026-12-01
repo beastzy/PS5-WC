@@ -73,7 +73,8 @@ SDL3 and libsndfile development files, pkg-config, and a C++17 compiler.
 The SDDM theme plays background music and navigation sounds while the
 greeter is active. It uses the audio device available to the login seat.
 Set `AudioEnabled=false` in the theme’s `theme.conf.user` to mute it.
-Signing into PS5-WC from SDDM opens the dashboard. Updating removes the
+After signing into PS5-WC from SDDM, the Welcome screen plays before the
+dashboard opens. Reduced Motion skips this animation. Updating removes the
 retired PS5-WC boot intro and restores the previous boot theme when this
 checkout installed it.
 

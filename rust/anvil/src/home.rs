@@ -245,8 +245,7 @@ impl Home {
         let swap_confirm = read_toggle("swap_confirm");
         let do_not_disturb = read_toggle("do_not_disturb");
         let mut intro = Intro::default();
-        let skip_welcome = std::env::var_os("PS5_WC_SKIP_WELCOME").is_some();
-        if reduced_motion || skip_welcome {
+        if reduced_motion {
             intro.done = true;
             intro.notices = true;
         }
