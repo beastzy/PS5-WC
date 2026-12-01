@@ -107,22 +107,27 @@ pub(super) fn load_art(path: &Path) -> Option<ImageSurface> {
         .ok()?
         .into_rgba8();
     let (width, height) = decoded.dimensions();
-    let mut surface =
-        ImageSurface::create(Format::ARgb32, width.try_into().ok()?, height.try_into().ok()?).ok()?;
-    let stride = surface.stride() as usize;
-    {
-        let mut data = surface.data().ok()?;
-        for (target, source) in data.chunks_exact_mut(stride).zip(decoded.rows()) {
-            for (dest, pixel) in target.chunks_exact_mut(4).zip(source) {
-                let [r, g, b, a] = pixel.0.map(u32::from);
-                let premultiply = |component| (component * a + 127) / 255;
-                let argb = (a << 24) | (premultiply(r) << 16) | (premultiply(g) << 8) | premultiply(b);
-                dest.copy_from_slice(&argb.to_ne_bytes());
-            }
-        }
+    let stride = Format::ARgb32.stride_for_width(width).ok()?;
+    let mut pixels = decoded.into_raw();
+    // RGBA8 and Cairo ARGB32 both use four bytes per pixel. Reuse the
+    // decoded storage and convert to native-endian, premultiplied color.
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        let premultiply = |component: u8| (u32::from(component) * alpha + 127) / 255;
+        let argb = (alpha << 24)
+            | (premultiply(pixel[0]) << 16)
+            | (premultiply(pixel[1]) << 8)
+            | premultiply(pixel[2]);
+        pixel.copy_from_slice(&argb.to_ne_bytes());
     }
-    surface.mark_dirty();
-    Some(surface)
+    ImageSurface::create_for_data(
+        pixels,
+        Format::ARgb32,
+        width.try_into().ok()?,
+        height.try_into().ok()?,
+        stride,
+    )
+    .ok()
 }
 
 pub(super) fn load_warm_gradient(path: &Path) -> Option<ImageSurface> {

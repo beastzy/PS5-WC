@@ -68,7 +68,7 @@ use smithay::{
     reexports::{
         calloop::{
             timer::{TimeoutAction, Timer},
-            EventLoop, RegistrationToken,
+            EventLoop, LoopHandle, RegistrationToken,
         },
         drm::{
             control::{connector, crtc, Device, ModeTypeFlags},
@@ -397,6 +397,15 @@ pub fn run_udev() {
                 }
             }
 
+            if let InputEvent::Keyboard { event: key } = &event {
+                use smithay::reexports::input::event::{keyboard::KeyboardEventTrait, EventTrait};
+                // The controller worker handles these physical keys, including
+                // Print Screen reported a second time by a gamepad companion.
+                if data.controller_capture_keys.get(key.device().sysname())
+                    .is_some_and(|codes| codes.contains(&key.key())) {
+                    return;
+                }
+            }
             data.process_input_event(&dh, event)
         })
         .unwrap();
@@ -411,6 +420,9 @@ pub fn run_udev() {
                 info!("pausing session");
 
                 for backend in data.backend_data.backends.values_mut() {
+                    for surface in backend.surfaces.values_mut() {
+                        surface.cancel_frame_timers(&data.handle);
+                    }
                     backend.drm_output_manager.pause();
                     backend.active_leases.clear();
                     if let Some(lease_global) = backend.leasing_global.as_mut() {
@@ -454,7 +466,7 @@ pub fn run_udev() {
                         lease_global.resume::<AnvilState<UdevData>>();
                     }
                     data.handle
-                        .insert_idle(move |data| data.render(node, None, data.clock.now()));
+                        .insert_idle(move |data| data.render_outputs(node));
                 }
             }
         })
@@ -621,7 +633,9 @@ pub fn run_udev() {
      */
 
     while state.running.load(Ordering::SeqCst) {
-        let result = event_loop.dispatch(Some(Duration::from_millis(16)), &mut state);
+        // Seat activation, client I/O and shutdown all wake the event loop.
+        let timeout = state.backend_data.session.is_active().then_some(Duration::from_millis(16));
+        let result = event_loop.dispatch(timeout, &mut state);
         if result.is_err() {
             state.running.store(false, Ordering::SeqCst);
         } else {
@@ -732,6 +746,8 @@ struct SurfaceData {
         DrmDeviceFd,
     >,
     disable_direct_scanout: bool,
+    capture_target: crate::capture::CaptureBuffer,
+    capture_downsample: crate::capture::CaptureBuffer,
     modes: Vec<smithay::reexports::drm::control::Mode>,
     #[cfg(feature = "debug")]
     fps: fps_ticker::Fps,
@@ -740,6 +756,19 @@ struct SurfaceData {
     dmabuf_feedback: Option<SurfaceDmabufFeedback>,
     last_presentation_time: Option<Time<Monotonic>>,
     vblank_throttle_timer: Option<RegistrationToken>,
+    repaint_timer: Option<RegistrationToken>,
+}
+
+impl SurfaceData {
+    fn cancel_frame_timers(&mut self, handle: &LoopHandle<'_, AnvilState<UdevData>>) {
+        for token in [self.repaint_timer.take(), self.vblank_throttle_timer.take()]
+            .into_iter()
+            .flatten()
+        {
+            handle.remove(token);
+        }
+        self.last_presentation_time = None;
+    }
 }
 
 impl Drop for SurfaceData {
@@ -1154,6 +1183,8 @@ impl AnvilState<UdevData> {
                 global: Some(global),
                 drm_output,
                 disable_direct_scanout,
+                capture_target: Default::default(),
+                capture_downsample: Default::default(),
                 modes: connector.modes().to_vec(),
                 #[cfg(feature = "debug")]
                 fps: fps_ticker::Fps::default(),
@@ -1162,6 +1193,7 @@ impl AnvilState<UdevData> {
                 dmabuf_feedback,
                 last_presentation_time: None,
                 vblank_throttle_timer: None,
+                repaint_timer: None,
             };
 
             device.surfaces.insert(crtc, surface);
@@ -1190,7 +1222,9 @@ impl AnvilState<UdevData> {
                 leasing_state.withdraw_connector(connector.handle());
             }
         } else {
-            device.surfaces.remove(&crtc);
+            if let Some(mut surface) = device.surfaces.remove(&crtc) {
+                surface.cancel_frame_timers(&self.handle);
+            }
 
             let output = self
                 .space
@@ -1300,6 +1334,9 @@ impl AnvilState<UdevData> {
 
     fn frame_finish(&mut self, dev_id: DrmNode, crtc: crtc::Handle, metadata: &mut Option<DrmEventMetadata>) {
         profiling::scope!("frame_finish", &format!("{crtc:?}"));
+        if !self.backend_data.session.is_active() {
+            return;
+        }
 
         let device_backend = match self.backend_data.backends.get_mut(&dev_id) {
             Some(backend) => backend,
@@ -1479,17 +1516,41 @@ impl AnvilState<UdevData> {
                 Timer::from_duration(Time::elapsed(&self.clock.now(), wake))
             };
 
-            self.handle
-                .insert_source(timer, move |_, _, data| {
-                    data.render(dev_id, Some(crtc), next_frame_target);
-                    TimeoutAction::Drop
-                })
-                .expect("failed to schedule frame timer");
+            self.schedule_repaint(dev_id, crtc, timer, next_frame_target);
         }
     }
 
-    // If crtc is `Some()`, render it, else render all crtcs
-    fn render(&mut self, node: DrmNode, crtc: Option<crtc::Handle>, frame_target: Time<Monotonic>) {
+    fn schedule_repaint(
+        &mut self,
+        node: DrmNode,
+        crtc: crtc::Handle,
+        timer: Timer,
+        frame_target: Time<Monotonic>,
+    ) {
+        let Some(surface) = self.backend_data.backends.get_mut(&node)
+            .and_then(|backend| backend.surfaces.get_mut(&crtc))
+        else {
+            return;
+        };
+        if let Some(previous) = surface.repaint_timer.take() {
+            self.handle.remove(previous);
+        }
+        surface.repaint_timer = Some(
+            self.handle
+                .insert_source(timer, move |_, _, data| {
+                    if let Some(surface) = data.backend_data.backends.get_mut(&node)
+                        .and_then(|backend| backend.surfaces.get_mut(&crtc))
+                    {
+                        surface.repaint_timer = None;
+                        data.render_surface(node, crtc, frame_target);
+                    }
+                    TimeoutAction::Drop
+                })
+                .expect("failed to schedule frame timer"),
+        );
+    }
+
+    fn render_outputs(&mut self, node: DrmNode) {
         let device_backend = match self.backend_data.backends.get_mut(&node) {
             Some(backend) => backend,
             None => {
@@ -1498,18 +1559,18 @@ impl AnvilState<UdevData> {
             }
         };
 
-        if let Some(crtc) = crtc {
+        let crtcs: Vec<_> = device_backend.surfaces.keys().copied().collect();
+        let frame_target = self.clock.now();
+        for crtc in crtcs {
             self.render_surface(node, crtc, frame_target);
-        } else {
-            let crtcs: Vec<_> = device_backend.surfaces.keys().copied().collect();
-            for crtc in crtcs {
-                self.render_surface(node, crtc, frame_target);
-            }
-        };
+        }
     }
 
     fn render_surface(&mut self, node: DrmNode, crtc: crtc::Handle, frame_target: Time<Monotonic>) {
         profiling::scope!("render_surface", &format!("{crtc:?}"));
+        if !self.backend_data.session.is_active() {
+            return;
+        }
 
         let output = if let Some(output) = self.space.outputs().find(|o| {
             o.user_data().get::<UdevOutputId>()
@@ -1585,7 +1646,6 @@ impl AnvilState<UdevData> {
         let home = self
             .home
             .render(&mut renderer, &output, primary_output, animation_time);
-        let mut capture_error = None;
         let result = render_surface(
             surface,
             &mut renderer,
@@ -1600,11 +1660,8 @@ impl AnvilState<UdevData> {
             home,
             self.home.cover_underlay(),
             primary_output.then_some(&mut self.capture),
-            &mut capture_error,
+            animation_time,
         );
-        if let Some(error) = capture_error {
-            self.home.capture_complete(Err(error));
-        }
         let reschedule = match result {
             Ok((has_rendered, states)) => {
                 let dmabuf_feedback = surface.dmabuf_feedback.clone();
@@ -1624,7 +1681,7 @@ impl AnvilState<UdevData> {
                 match err {
                     SwapBuffersError::AlreadySwapped => false,
                     SwapBuffersError::TemporaryFailure(err) => match err.downcast_ref::<DrmError>() {
-                        Some(DrmError::DeviceInactive) => true,
+                        Some(DrmError::DeviceInactive) => false,
                         Some(DrmError::Access(DrmAccessError { source, .. })) => {
                             source.kind() == io::ErrorKind::PermissionDenied
                         }
@@ -1674,12 +1731,7 @@ impl AnvilState<UdevData> {
                 crtc,
             );
             let timer = Timer::from_duration(reschedule_timeout);
-            self.handle
-                .insert_source(timer, move |_, _, data| {
-                    data.render(node, Some(crtc), next_frame_target);
-                    TimeoutAction::Drop
-                })
-                .expect("failed to schedule frame timer");
+            self.schedule_repaint(node, crtc, timer, next_frame_target);
         } else {
             let elapsed = start.elapsed();
             tracing::trace!(?elapsed, "rendered surface");
@@ -1705,7 +1757,7 @@ fn render_surface<'a>(
     home: Vec<CustomRenderElements<UdevRenderer<'a>>>,
     cover_underlay: bool,
     capture: Option<&mut crate::capture::Capture>,
-    capture_error: &mut Option<String>,
+    presentation: Instant,
 ) -> Result<(bool, RenderElementStates), SwapBuffersError> {
     let output_geometry = space.output_geometry(output).unwrap();
     let scale = Scale::from(output.current_scale().fractional_scale());
@@ -1802,34 +1854,52 @@ fn render_surface<'a>(
     } else {
         FrameFlags::DEFAULT
     };
+    // The full-resolution scratch target can be large. Release both buffers
+    // between recordings and after a one-shot screenshot.
+    if !capture.as_ref().is_some_and(|capture| capture.recording.active()) {
+        surface.capture_target.clear();
+        surface.capture_downsample.clear();
+    }
     let (rendered, states) = surface
         .drm_output
         .render_frame(renderer, &elements, clear_color, frame_mode)
         .map(|render_frame_result| {
-            if let Some(capture) = capture.filter(|capture| capture.needed()) {
+            let capture = capture.and_then(|capture| {
+                capture.needed(output, !render_frame_result.is_empty, presentation).then_some(capture)
+            });
+            if let Some(capture) = capture {
                 if let Some(mode) = output.current_mode() {
-                    use smithay::backend::renderer::{gles::GlesRenderbuffer, Bind, Offscreen};
+                    use smithay::backend::renderer::Bind;
                     let size = smithay::utils::Size::from((mode.size.w, mode.size.h));
                     let result = (|| -> Result<(), String> {
-                        let mut buffer: GlesRenderbuffer = renderer.create_buffer(Fourcc::Abgr8888, size)
-                            .map_err(|error| error.to_string())?;
-                        let mut framebuffer = renderer.bind(&mut buffer).map_err(|error| error.to_string())?;
+                        let buffer = surface.capture_target.get(renderer, size)?;
+                        let mut framebuffer = renderer.bind(buffer).map_err(|error| error.to_string())?;
+                        let transform = output.current_transform();
+                        // The primary buffer is copied in scanout coordinates. Overlay
+                        // planes are drawn in desktop coordinates, which can be rotated.
+                        let damage = smithay::utils::Rectangle::from_size(mode.size)
+                            .merge(smithay::utils::Rectangle::from_size(transform.transform_size(mode.size)));
                         render_frame_result.blit_frame_result(
                             mode.size,
-                            output.current_transform(),
+                            transform.invert(),
                             output.current_scale().fractional_scale(),
                             renderer,
                             &mut framebuffer,
-                            [smithay::utils::Rectangle::from_size(mode.size)],
+                            [damage],
                             std::iter::empty(),
                         ).map_err(|error| error.to_string())?
                             .wait().map_err(|error| error.to_string())?;
-                        capture.read(renderer, &framebuffer, size, output.current_transform())
+                        capture.read(
+                            renderer,
+                            &framebuffer,
+                            size,
+                            crate::capture::CaptureSource::Scanout(transform),
+                            presentation,
+                            &mut surface.capture_downsample,
+                        )
                     })();
                     if let Err(error) = result {
-                        capture.pending = None;
-                        capture.recording.cancel();
-                        *capture_error = Some(error);
+                        capture.read_failed(error);
                     }
                 }
             }

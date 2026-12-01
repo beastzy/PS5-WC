@@ -23,6 +23,82 @@ def pactl(*arguments):
     return subprocess.check_output(["pactl", *arguments], stderr=subprocess.DEVNULL, timeout=1)
 
 
+class StreamEvents:
+    """Wake the audio guard on stream and mode changes; reconnect after a server restart."""
+
+    def __init__(self):
+        self.reader, self.writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.monitor = None
+        self.retry_at = 0
+        self.partial = b""
+
+    def notify(self):
+        try:
+            os.write(self.writer, b"x")
+        except BlockingIOError:
+            pass  # A pending byte already wakes the audio worker.
+
+    def stop_monitor(self):
+        if self.monitor is not None:
+            self.monitor.terminate()
+            try:
+                self.monitor.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.monitor.kill()
+                self.monitor.wait()
+            self.monitor.stdout.close()
+            self.monitor = None
+            self.partial = b""
+
+    def watch(self, active):
+        if not active:
+            self.stop_monitor()
+            return False
+        if self.monitor is None and time.monotonic() >= self.retry_at:
+            try:
+                self.monitor = subprocess.Popen(
+                    ["pactl", "subscribe"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"},
+                )
+                return True
+            except OSError:
+                self.retry_at = time.monotonic() + 2
+        return False
+
+    def wait(self, timeout):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        sources = [self.reader]
+        if self.monitor is not None:
+            sources.append(self.monitor.stdout)
+        while True:
+            ready, _, _ = select.select(sources, [], [], timeout)
+            if not ready:
+                return
+            if self.reader in ready:
+                os.read(self.reader, 65536)
+                return
+            data = os.read(self.monitor.stdout.fileno(), 65536)
+            if not data:
+                self.stop_monitor()
+                self.retry_at = time.monotonic() + 2
+                return
+            lines = (self.partial + data).split(b"\n")
+            self.partial = lines.pop()
+            # The list request itself emits client events. Only sink-input
+            # changes require inspecting game streams again.
+            if any(b" on sink-input #" in line for line in lines):
+                return
+            if deadline is not None:
+                timeout = max(0, deadline - time.monotonic())
+                if not timeout:
+                    return
+
+    def close(self):
+        self.stop_monitor()
+        os.close(self.reader)
+        os.close(self.writer)
+
+
 def environment(pid):
     try:
         return dict(
@@ -69,11 +145,15 @@ def game_processes(window_pid, app_id):
         key: os.environb[key] for key in (b"DISPLAY", b"WAYLAND_DISPLAY") if key in os.environb
     }
     candidates = {window_pid} if window_pid in processes else set()
+    process_games = {}
     for pid, (name, state, _, _) in processes.items():
         if pid in excluded or name in STEAM_PROCESSES or state in "ZTtX":
             continue
         env = environment(pid)
-        if any(env.get(key) == value for key, value in displays.items()) and app_id in steam_ids(env):
+        ids = steam_ids(env)
+        if ids:
+            process_games[pid] = ids
+        if app_id in ids and any(env.get(key) == value for key, value in displays.items()):
             candidates.add(pid)
 
     # Find children even if they do not retain the Steam environment.
@@ -85,7 +165,7 @@ def game_processes(window_pid, app_id):
         for depth in range(64):
             if ancestor in candidates:
                 # A different, explicit Steam title is never part of this game.
-                ids = steam_ids(environment(pid))
+                ids = process_games.get(pid)
                 if pid == window_pid or not ids or app_id in ids:
                     members[pid] = (started, depth)
                 break
@@ -110,7 +190,8 @@ class Game:
         self.members = {}
         self.was_parked = False
         self.mode = b"R"
-        self.changed = threading.Condition()
+        self.changed = threading.Lock()
+        self.events = StreamEvents()
         self.finished = False
 
     def same_window_process(self):
@@ -120,7 +201,7 @@ class Game:
         with self.changed:
             self.mode = mode
             self.was_parked |= mode == b"P"
-            self.changed.notify_all()
+            self.events.notify()
 
     def park(self):
         if self.stopped:
@@ -147,7 +228,7 @@ class Game:
                     os.close(fd)
         with self.changed:
             self.members = members
-            self.changed.notify_all()
+            self.events.notify()
         if self.stopped:
             print(f"Paused {len(self.stopped)} game process(es)", file=sys.stderr, flush=True)
 
@@ -186,8 +267,9 @@ class Game:
             self.thaw()
             with self.changed:
                 self.finished = True
-                self.changed.notify_all()
+                self.events.notify()
             worker.join()
+            self.events.close()
             if self.root_fd is not None:
                 os.close(self.root_fd)
 
@@ -228,7 +310,10 @@ class Game:
                     recover_until = 0
             parked = mode in (b"P", b"C") and not finished
             recovering = time.monotonic() < recover_until and not finished
-            if parked or muted or recovering:
+            active = bool(parked or muted or recovering)
+            starting = self.events.watch(active and not finished)
+            inspection_failed = False
+            if active:
                 try:
                     streams = json.loads(pactl("--format=json", "list", "sink-inputs"))
                     existing = set()
@@ -242,37 +327,48 @@ class Game:
                             still_parked = self.mode in (b"P", b"C") and not self.finished
                         if parked != still_parked:
                             break
-                        if identity in muted:
-                            if not parked:
-                                if stream.get("mute"):
-                                    pactl("set-sink-input-mute", index, "0")
-                                muted.discard(identity)
-                        elif self.stream_belongs_to_game(properties, members, recovering):
-                            if parked and not stream.get("mute"):
+                        if parked:
+                            if not stream.get("mute") and (
+                                identity in muted or self.stream_belongs_to_game(properties, members, recovering)
+                            ):
                                 pactl("set-sink-input-mute", index, "1")
                                 muted.add(identity)
-                            elif recovering and identity not in recovered:
-                                volumes = stream.get("volume", {})
-                                if volumes and all(channel.get("value") == 0 for channel in volumes.values()):
-                                    pactl("set-sink-input-volume", index, "100%")
-                                if stream.get("mute"):
-                                    pactl("set-sink-input-mute", index, "0")
-                                recovered.add(identity)
+                        elif identity in muted:
+                            if stream.get("mute"):
+                                pactl("set-sink-input-mute", index, "0")
+                            muted.discard(identity)
+                        elif recovering and identity not in recovered and self.stream_belongs_to_game(
+                            properties, members, True
+                        ):
+                            volumes = stream.get("volume", {})
+                            if volumes and all(channel.get("value") == 0 for channel in volumes.values()):
+                                pactl("set-sink-input-volume", index, "100%")
+                            if stream.get("mute"):
+                                pactl("set-sink-input-mute", index, "0")
+                            recovered.add(identity)
                     else:
                         muted.intersection_update(existing)
                 except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-                    pass
-            with self.changed:
-                if finished:
-                    if not muted:
-                        break
-                    if cleanup_until is None:
-                        cleanup_until = time.monotonic() + 1
-                    if time.monotonic() >= cleanup_until:
-                        break
-                    self.changed.wait(timeout=0.15)
-                elif self.mode == mode and not self.finished:
-                    self.changed.wait(timeout=0.2 if parked or recovering or muted else None)
+                    inspection_failed = True
+            if finished:
+                if not muted:
+                    break
+                if cleanup_until is None:
+                    cleanup_until = time.monotonic() + 1
+                if time.monotonic() >= cleanup_until:
+                    break
+                timeout = 0.15
+            elif starting:
+                # Cover the subscription handshake racing the initial snapshot.
+                timeout = 0.2
+            elif active:
+                # Keep a slow fallback snapshot for servers that omit events.
+                timeout = 2 if inspection_failed or self.events.monitor is None else 10
+                if recovering:
+                    timeout = min(timeout, max(0, recover_until - time.monotonic()))
+            else:
+                timeout = None
+            self.events.wait(timeout)
 
 
 def normalize(name):

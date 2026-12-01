@@ -18,6 +18,69 @@ const FADE: f64 = 0.45;
 const HOLD: f64 = 4.0;
 const END: f64 = FADE * 2.0 + HOLD;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CaptureNotice {
+    ScreenshotSaved,
+    ScreenshotFailed,
+    RecordingStarted,
+    RecordingSaving,
+    RecordingSaved,
+    RecordingFailed,
+}
+
+impl CaptureNotice {
+    pub(super) const WIDTH: f64 = 516.0;
+    pub(super) const HEIGHT: f64 = 90.0;
+
+    pub(super) fn paint(self, cr: &Context, x: f64, y: f64) -> Result<(), cairo::Error> {
+        use super::native::{label, Align};
+        use CaptureNotice::*;
+        let (text, accent) = match self {
+            ScreenshotSaved => ("Screenshot saved", (0.36, 0.90, 0.66)),
+            RecordingSaved => ("Recording saved", (0.36, 0.90, 0.66)),
+            RecordingStarted => ("Recording started", (1.0, 0.31, 0.33)),
+            RecordingSaving => ("Saving recording…", (0.86, 0.88, 0.94)),
+            ScreenshotFailed => ("Screenshot failed", (1.0, 0.69, 0.40)),
+            RecordingFailed => ("Recording failed", (1.0, 0.69, 0.40)),
+        };
+        super::rounded(cr, x + 1.5, y + 1.5, Self::WIDTH - 3.0, Self::HEIGHT - 3.0, 43.0);
+        cr.set_source_rgba(0.07, 0.08, 0.10, 0.96);
+        cr.fill_preserve()?;
+        cr.set_line_width(2.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.23);
+        cr.stroke()?;
+        let cx = x + 54.0;
+        let cy = y + Self::HEIGHT / 2.0;
+        cr.set_source_rgb(accent.0, accent.1, accent.2);
+        cr.arc(cx, cy, 16.0, 0.0, std::f64::consts::TAU);
+        cr.fill()?;
+        cr.set_source_rgb(0.08, 0.09, 0.11);
+        cr.set_line_width(3.0);
+        match self {
+            ScreenshotSaved | RecordingSaved => {
+                cr.move_to(cx - 8.0, cy);
+                cr.line_to(cx - 2.0, cy + 6.0);
+                cr.line_to(cx + 8.0, cy - 6.0);
+                cr.stroke()?;
+            }
+            ScreenshotFailed | RecordingFailed => {
+                cr.move_to(cx, cy - 9.0);
+                cr.line_to(cx, cy + 2.0);
+                cr.stroke()?;
+                cr.arc(cx, cy + 7.0, 1.8, 0.0, std::f64::consts::TAU);
+                cr.fill()?;
+            }
+            RecordingSaving => {
+                cr.rectangle(cx - 6.0, cy - 6.0, 12.0, 12.0);
+                cr.fill()?;
+            }
+            RecordingStarted => (),
+        }
+        label(cr, text, (x + 91.0, cy + 12.0), 36.0, 550, (1.0, 1.0, 1.0), Align::Left);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Status {
     pub(super) mic: Option<bool>,
@@ -25,6 +88,7 @@ pub(super) struct Status {
     pub(super) battery: Option<u8>,
     pub(super) revision: u64,
     popup: Option<Popup>,
+    capture: Option<(CaptureNotice, Instant)>,
 }
 
 #[derive(Debug)]
@@ -36,6 +100,16 @@ struct Popup {
 }
 
 impl Status {
+    pub(super) fn show_capture(&mut self, notice: CaptureNotice) {
+        self.capture = Some((notice, Instant::now()));
+    }
+
+    pub(super) fn capture_at(&self, now: Instant) -> Option<(CaptureNotice, f64)> {
+        let (notice, start) = self.capture?;
+        let t = now.saturating_duration_since(start).as_secs_f64();
+        (t < 2.8).then(|| (notice, (t / 0.12).min((2.8 - t) / 0.20).min(1.0)))
+    }
+
     pub(super) fn show(&mut self, controller: bool, microphone: bool, now: Instant) {
         // Preserve the other status card if the two updates arrived together.
         let recent = self

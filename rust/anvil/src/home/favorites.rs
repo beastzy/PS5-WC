@@ -5,6 +5,7 @@ use super::{ordered, Entry, Home, Overlay, Page, HOME_LIMIT};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Favorites {
+    pub(super) recent_game: Option<String>,
     games: Vec<String>,
     apps: Vec<String>,
 }
@@ -31,6 +32,7 @@ impl Favorites {
                 .collect()
         };
         Self {
+            recent_game: fs::read_to_string(root.join("game_order")).ok().and_then(|order| order.lines().next().map(str::to_owned)),
             games: read(Page::Games),
             apps: read(Page::Apps),
         }
@@ -46,6 +48,11 @@ impl Favorites {
 
     pub(super) fn prioritize(&self, page: Page, entries: &mut [Entry]) {
         super::order_entries(entries, self.ids(page).iter().map(String::as_str));
+        if page == Page::Games {
+            if let Some(index) = entries.iter().position(|entry| Some(&entry.id) == self.recent_game.as_ref()) {
+                super::move_to_front(entries, index);
+            }
+        }
     }
 
     pub(super) fn contains(&self, page: Page, id: &str) -> bool {

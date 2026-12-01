@@ -141,6 +141,15 @@ set -- --locked --target-dir "$root/rust/target"
 if [ -n "$profile" ]; then set -- "$@" "$profile"; fi
 run "$root/build-rust" "$@"
 run "$root/install-session" --session-id "$session_id"
+rule=70-ps5-wc-cyclone.rules
+if ! cmp -s "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"; then
+    run sudo install -Dm644 -- "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"
+    run sudo udevadm control --reload-rules
+    for product in 100b 0575; do
+        run sudo udevadm trigger --action=change --subsystem-match=hidraw \
+            --property-match=ID_VENDOR_ID=3537 --property-match=ID_MODEL_ID="$product"
+    done
+fi
 
 if ! "$dry_run"; then
     printf '\nSign out and select PS5-WC in GDM or SDDM.\n'

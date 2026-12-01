@@ -1270,6 +1270,7 @@ impl Home {
     }
     pub(crate) fn recording_status(&mut self, manual: bool, replay: bool) {
         let message = if manual && !self.recording_manual {
+            self.status.show_capture(super::CaptureNotice::RecordingStarted);
             Some("Recording started")
         } else if replay && !self.recording_replay {
             Some("Replay buffer enabled")
@@ -1287,14 +1288,18 @@ impl Home {
         }
         self.changed();
     }
+    pub(crate) fn recording_saving(&mut self) {
+        self.status.show_capture(super::CaptureNotice::RecordingSaving);
+    }
     pub(crate) fn media_saved(&mut self, path: PathBuf) {
+        self.status.show_capture(super::CaptureNotice::RecordingSaved);
         self.record_notification(&format!(
             "Recording saved · {}",
             path.file_name().unwrap_or_default().to_string_lossy()
         ));
     }
     pub(crate) fn recording_error(&mut self, error: String) {
-        self.record_notification(&error);
+        self.status.show_capture(super::CaptureNotice::RecordingFailed);
         self.control_error(&error);
     }
 }

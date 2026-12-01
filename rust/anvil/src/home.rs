@@ -41,7 +41,7 @@ use control::CONTROL;
 use intro::{Intro, Phase};
 use native::{load_art, IconTheme};
 use scene::Scene;
-use status::Status;
+use status::{CaptureNotice, Status};
 use visual::{CarouselMotion, Layout, Particle, DESIGN_WIDTH, WELCOME_DURATION};
 
 const WIDTH: f64 = 1280.0;
@@ -568,15 +568,23 @@ impl Home {
         }
     }
 
-    pub(crate) fn capture_complete(&mut self, result: Result<Option<PathBuf>, String>) {
+    pub(crate) fn restore_screenshot(&mut self, path: PathBuf) {
+        self.last_capture = Some(path);
+        self.changed();
+    }
+
+    pub(crate) fn capture_complete(&mut self, result: Result<PathBuf, String>) {
         match result {
-            Ok(Some(path)) => {
-                self.last_capture = Some(path);
-                self.changed();
+            Ok(path) => {
+                self.restore_screenshot(path);
+                self.cue(Cue::Select);
+                self.status.show_capture(CaptureNotice::ScreenshotSaved);
                 self.record_notification("Screenshot saved");
             }
-            Ok(None) => (),
-            Err(error) => self.record_notification(&format!("Could not save screenshot: {error}")),
+            Err(error) => {
+                self.status.show_capture(CaptureNotice::ScreenshotFailed);
+                self.record_notification(&format!("Could not save screenshot: {error}"));
+            }
         }
     }
 
@@ -894,6 +902,7 @@ impl Home {
     pub(crate) fn animating(&self) -> bool {
         let now = Instant::now();
         self.launch_is_animating(now)
+            || (!self.reduced_motion && self.status.capture_at(now).is_some_and(|(_, alpha)| alpha < 1.0))
             || (self.overlay == Overlay::Hubs && self.hub_progress(now) < 1.0)
             || (self.control_open() && self.control_progress(now) < 1.0)
             || (self.visible
@@ -1350,6 +1359,24 @@ impl Home {
         HomeAction::LaunchApp(item.id.clone())
     }
 
+    /// Move a recently opened game to the front of the carousel,
+    /// placing it immediately after the Welcome Hub tile.
+    pub(crate) fn promote_recent_game(&mut self, id: &str) {
+        if !self.games.iter().any(|entry| entry.id == id) {
+            return;
+        }
+        if self.favorites.recent_game.as_deref() != Some(id) {
+            self.favorites.recent_game = Some(id.to_owned());
+            self.favorites.prioritize(Page::Games, &mut self.games);
+            self.save_recent_order("game_order", &self.games);
+            self.library.revision = self.library.revision.wrapping_add(1);
+            self.scene.invalidate_games();
+        }
+        self.game = 1;
+        self.carousel_motion = None;
+        self.changed();
+    }
+
     pub fn render<R>(
         &mut self,
         renderer: &mut R,
@@ -1361,7 +1388,7 @@ impl Home {
         R: Renderer + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
-        if !enabled || (!self.uses_keyboard() && self.launch.is_none()) {
+        if !enabled || (!self.uses_keyboard() && self.launch.is_none() && self.status.capture_at(presentation_time).is_none()) {
             return Vec::new();
         }
         let Some(mode) = output.current_mode() else {
@@ -1708,13 +1735,11 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
         });
     }
 
-    let (send, receive) = channel::<(PathBuf, Option<(i32, i32, i32, Vec<u8>)>)>();
+    let (send, receive) = channel::<(PathBuf, Option<cairo::ImageSurfaceDataOwned>)>();
     if let Err(error) = state.handle.insert_source(receive, |event, _, state| {
         if let Event::Msg((path, image)) = event {
             state.home.queued_art.remove(&path);
-            let surface = image.and_then(|(w, h, stride, data)| {
-                ImageSurface::create_for_data(data, Format::ARgb32, w, h, stride).ok()
-            });
+            let surface = image.map(cairo::ImageSurfaceDataOwned::into_inner);
             state.home.track_media_art(&path);
             state.home.art.insert(path, surface);
             state.home.art_revision = state.home.art_revision.wrapping_add(1);
@@ -1765,11 +1790,7 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     }
     std::thread::spawn(move || {
         for path in jobs {
-            let image = load_art(&path).and_then(|image| {
-                let mut pixels = Vec::new();
-                image.with_data(|data| pixels.extend_from_slice(data)).ok()?;
-                Some((image.width(), image.height(), image.stride(), pixels))
-            });
+            let image = load_art(&path).and_then(|surface| surface.take_data().ok());
             if send.send((path, image)).is_err() {
                 break;
             }

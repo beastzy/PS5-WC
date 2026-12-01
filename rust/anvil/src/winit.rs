@@ -44,7 +44,7 @@ use smithay::{
 };
 use tracing::{error, info, warn};
 
-use crate::state::{take_presentation_feedback, AnvilState, Backend};
+use crate::state::{take_presentation_feedback, update_primary_scanout_output, AnvilState, Backend};
 use crate::{drawing::*, render::*};
 
 pub const OUTPUT_NAME: &str = "winit";
@@ -52,6 +52,7 @@ pub const OUTPUT_NAME: &str = "winit";
 pub struct WinitData {
     backend: WinitGraphicsBackend<GlesRenderer>,
     damage_tracker: OutputDamageTracker,
+    capture_downsample: crate::capture::CaptureBuffer,
     dmabuf_state: (DmabufState, DmabufGlobal, Option<DmabufFeedback>),
     full_redraw: u8,
     host_redraw: bool,
@@ -208,6 +209,7 @@ pub fn run_winit() {
         WinitData {
             backend,
             damage_tracker,
+            capture_downsample: Default::default(),
             dmabuf_state,
             full_redraw: 0,
             host_redraw: false,
@@ -323,6 +325,10 @@ pub fn run_winit() {
             let space = &mut state.space;
             let home = &mut state.home;
             let capture = &mut state.capture;
+            let capture_downsample = &mut state.backend_data.capture_downsample;
+            if !capture.recording.active() {
+                capture_downsample.clear();
+            }
             let damage_tracker = &mut state.backend_data.damage_tracker;
             let show_window_preview = state.show_window_preview;
 
@@ -420,17 +426,18 @@ pub fn run_winit() {
                     _ => unreachable!(),
                 });
 
-                if res.is_ok() && capture.needed() {
+                if res.as_ref().is_ok_and(|frame| capture.needed(&output, frame.damage.is_some(), animation_time)) {
                     if let Some(mode) = output.current_mode() {
                         // The host surface already has the correct orientation.
                         if let Err(error) = capture.read(
                             renderer,
                             &fb,
                             smithay::utils::Size::from((mode.size.w, mode.size.h)),
-                            Transform::Normal,
+                            crate::capture::CaptureSource::Window,
+                            animation_time,
+                            capture_downsample,
                         ) {
-                            capture.recording.cancel();
-                            home.capture_complete(Err(error));
+                            capture.read_failed(error);
                         }
                     }
                 }
@@ -493,6 +500,13 @@ pub fn run_winit() {
                     }
 
                     let states = render_output_result.states;
+                    update_primary_scanout_output(
+                        &state.space,
+                        &output,
+                        &state.dnd_icon,
+                        &state.cursor_status,
+                        &states,
+                    );
                     if has_rendered {
                         let mut output_presentation_feedback =
                             take_presentation_feedback(&output, &state.space, &states);

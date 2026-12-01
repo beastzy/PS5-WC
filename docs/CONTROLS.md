@@ -23,7 +23,13 @@ across it. Down returns to the active page.
 | Super+Enter | Open Foot |
 | Ctrl+Alt+Delete or Super+Q | End the session |
 
-The Create button on supported PlayStation controllers also opens Create.
+Tap the controller’s Create, Share, or Capture button to save a screenshot.
+Hold it for 700 ms to start recording, then hold it again to stop. These
+gestures work on the dashboard and during gameplay. A short banner confirms
+when a screenshot is saved, a recording starts, or the finished video is saved.
+Print Screen opens the Create menu. On Cyclone 2 USB receivers the installer grants the active
+local user access to the physical Share button. Reconnect the receiver if
+you installed with it plugged in and a hold still produces a screenshot.
 The Control Center Switcher resumes or closes an app. For a Steam game,
 returning Home parks the running game and mutes its audio. Choose Continue
 or the Switcher entry to return to it.
@@ -51,15 +57,16 @@ when the game receives focus and are restored when returning Home.
 
 ## Create and Media Gallery
 
-Open Create using Print Screen or the controller's Create button. It provides
+Open Create using Print Screen. It provides
 Take Screenshot, Start/Stop Recording, Enable/Disable Replay Buffer, Save
 Recent Gameplay, and Media Gallery. Manual recording and replay buffering
 share one encoder. Enabling one finishes the other.
 
-Recording targets 1280×720 at 30 fps, with aspect-ratio-preserving letterboxing.
-FFmpeg encoding runs on a worker, and the compositor drops queued capture
-frames when the encoder falls behind. Expensive pixel transfers reduce the
-capture sampling rate. Screenshots keep the display's full resolution.
+Recordings and saved replays use 1920×1080 at 60 fps. They preserve the
+display aspect ratio with letterboxing. The recorder samples changing frames
+on the display timeline and reuses the last image when the screen is still.
+Encoding runs on a worker. Low-refresh displays and games that render below
+60 fps supply fewer unique frames. Screenshots keep the display's full resolution.
 
 Replay buffering is opt-in and retains approximately 30 seconds of completed
 segments, capped at 128 MiB plus the segment being written. Save Recent

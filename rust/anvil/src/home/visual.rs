@@ -745,14 +745,29 @@ impl Home {
     }
 
     fn paint_display_settings(&mut self, cr: &Context, layout: Layout) -> Result<(), cairo::Error> {
+        if let Some(rect) = self.settings_focus_rect(layout) {
+            settings_highlight(cr, rect, self.high_contrast)?;
+        }
+        self.paint_settings_groups(cr, layout)?;
+        self.paint_settings_options(cr, layout, &self.settings_values())?;
+        self.paint_scale_menu(cr, layout)
+    }
+
+    pub(super) fn settings_focus_rect(&self, layout: Layout) -> Option<Rect> {
+        self.header_focus.is_none().then(|| {
+            if self.settings_options { layout.setting(self.setting) } else { layout.category(self.category) }
+        })
+    }
+
+    pub(super) fn settings_values(&self) -> Vec<String> {
+        (0..SETTINGS[self.category].1.len()).map(|index| self.setting_value(index)).collect()
+    }
+
+    pub(super) fn paint_settings_groups(&self, cr: &Context, layout: Layout) -> Result<(), cairo::Error> {
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
         cr.rectangle(862.0, layout.y(196.0), 2.0, layout.height - layout.y(196.0));
         cr.fill()?;
         for (index, (group, _)) in SETTINGS.iter().enumerate() {
-            let rect = layout.category(index);
-            if self.header_focus.is_none() && index == self.category && !self.settings_options {
-                settings_highlight(cr, rect, self.high_contrast)?;
-            }
             label(
                 cr,
                 group,
@@ -763,11 +778,11 @@ impl Home {
                 Align::Left,
             );
         }
+        Ok(())
+    }
+
+    pub(super) fn paint_settings_options(&self, cr: &Context, layout: Layout, values: &[String]) -> Result<(), cairo::Error> {
         for (index, name) in SETTINGS[self.category].1.iter().enumerate() {
-            let rect = layout.setting(index);
-            if self.header_focus.is_none() && self.settings_options && self.setting == index {
-                settings_highlight(cr, rect, self.high_contrast)?;
-            }
             let baseline = layout.y(278.0 + index as f64 * 142.0);
             label(
                 cr,
@@ -778,10 +793,9 @@ impl Home {
                 WHITE,
                 Align::Left,
             );
-            let value = self.setting_value(index);
             label(
                 cr,
-                &value,
+                &values[index],
                 (2443.0, baseline),
                 layout.font(48.0),
                 400,
@@ -800,6 +814,10 @@ impl Home {
                 );
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn paint_scale_menu(&self, cr: &Context, layout: Layout) -> Result<(), cairo::Error> {
         if let Some(selected) = self.scale_menu {
             let first = layout.scale_choice(0);
             Rect(first.0, first.1, first.2, first.3 * SCALES.len() as f64).fill(
@@ -827,7 +845,7 @@ impl Home {
     }
 }
 
-fn settings_highlight(cr: &Context, rect: Rect, contrast: bool) -> Result<(), cairo::Error> {
+pub(super) fn settings_highlight(cr: &Context, rect: Rect, contrast: bool) -> Result<(), cairo::Error> {
     cr.set_source_rgb(0.20, 0.25, 0.35);
     cr.rectangle(rect.0, rect.1, rect.2, rect.3);
     cr.fill()?;
@@ -885,38 +903,6 @@ fn paint_orbit_wave(
     let quarter_turn = PI / 2.0;
     let corner = radius * quarter_turn;
     let perimeter = 2.0 * (horizontal + vertical) + 4.0 * corner;
-    let parts = [
-        (horizontal, x + radius, y),
-        (corner, x + w - radius, y + radius),
-        (vertical, x + w, y + radius),
-        (corner, x + w - radius, y + h - radius),
-        (horizontal, x + w - radius, y + h),
-        (corner, x + radius, y + h - radius),
-        (vertical, x, y + h - radius),
-        (corner, x + radius, y + radius),
-    ];
-    let point = |distance: f64| {
-        let mut remaining = distance.rem_euclid(perimeter);
-        for (part, &(length, px, py)) in parts.iter().enumerate() {
-            if remaining <= length {
-                return match part {
-                    0 => (px + remaining, py),
-                    2 => (px, py + remaining),
-                    4 => (px - remaining, py),
-                    6 => (px, py - remaining),
-                    _ => {
-                        let angle = (part / 2) as f64 * quarter_turn - quarter_turn
-                            + remaining / radius;
-                        let (sin, cos) = angle.sin_cos();
-                        (px + radius * cos, py + radius * sin)
-                    }
-                };
-            }
-            remaining -= length;
-        }
-        (x + radius, y)
-    };
-
     cr.save()?;
     cr.set_line_cap(cairo::LineCap::Round);
     rounded(cr, x, y, w, h, radius);
@@ -932,27 +918,56 @@ fn paint_orbit_wave(
     cr.set_source(base)?;
     cr.stroke()?;
 
-    // Interpolate brightness along each chord. The base stroke covers the small
-    // joins while the glow uses far fewer Cairo strokes per refresh.
-    let segments = ((perimeter / 10.0) as u32).clamp(48, 128);
+    // Each straight side and quarter circle shares one gradient. The stops
+    // follow distance along the outline, so brightness crosses a corner at
+    // the same speed as it crosses a straight side.
     cr.set_line_cap(cairo::LineCap::Butt);
-    let brightness = |fraction: f64| {
-        let wave = 0.5 + 0.5 * (TAU * (fraction - phase)).cos();
+    let brightness = |distance: f64| {
+        let wave = 0.5 + 0.5 * (TAU * (distance / perimeter - phase)).cos();
         let blend = wave * wave * (3.0 - 2.0 * wave);
         opacity * (0.36 + 0.34 * wave) * (0.35 + 0.65 * blend)
     };
-    let segment = perimeter / f64::from(segments);
-    let mut from = point(0.0);
-    for index in 0..segments {
-        let to = point(f64::from(index + 1) * segment);
-        let gradient = LinearGradient::new(from.0, from.1, to.0, to.1);
-        gradient.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, brightness(f64::from(index) / f64::from(segments)));
-        gradient.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, brightness(f64::from(index + 1) / f64::from(segments)));
-        cr.move_to(from.0, from.1);
-        cr.line_to(to.0, to.1);
-        cr.set_line_width(stroke);
+    let corners = [
+        (x + w - radius, y + radius),
+        (x + w - radius, y + h - radius),
+        (x + radius, y + h - radius),
+        (x + radius, y + radius),
+    ];
+    let mut from = (x + radius, y);
+    let mut travelled = 0.0;
+    for (i, (cx, cy)) in corners.into_iter().enumerate() {
+        let start = (i as f64 - 1.0) * quarter_turn;
+        let end = start + quarter_turn;
+        let on_corner = |angle: f64| (cx + radius * angle.cos(), cy + radius * angle.sin());
+        let straight_end = on_corner(start);
+        let length = if i % 2 == 0 { horizontal } else { vertical };
+        if length > 0.0 {
+            let gradient = LinearGradient::new(from.0, from.1, straight_end.0, straight_end.1);
+            let stops = (length / 16.0).ceil().max(1.0) as usize;
+            for step in 0..=stops {
+                let t = step as f64 / stops as f64;
+                gradient.add_color_stop_rgba(t, 1.0, 1.0, 1.0, brightness(travelled + t * length));
+            }
+            cr.move_to(from.0, from.1);
+            cr.line_to(straight_end.0, straight_end.1);
+            cr.set_source(gradient)?;
+            cr.stroke()?;
+            travelled += length;
+        }
+
+        let to = on_corner(end);
+        let gradient = LinearGradient::new(straight_end.0, straight_end.1, to.0, to.1);
+        for step in 0..=4 {
+            let t = f64::from(step) / 4.0;
+            // Convert arc length to distance projected along the gradient.
+            let angle = t * quarter_turn;
+            let stop = (1.0 - angle.cos() + angle.sin()) * 0.5;
+            gradient.add_color_stop_rgba(stop, 1.0, 1.0, 1.0, brightness(travelled + t * corner));
+        }
+        cr.arc(cx, cy, radius, start, end);
         cr.set_source(gradient)?;
         cr.stroke()?;
+        travelled += corner;
         from = to;
     }
     cr.restore()

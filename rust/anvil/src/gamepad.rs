@@ -4,6 +4,8 @@ mod linux;
 use std::{
     collections::HashMap,
     ffi::{c_char, c_void, CStr},
+    os::unix::ffi::OsStrExt,
+    path::PathBuf,
     ptr::NonNull,
     time::{Duration, Instant},
 };
@@ -21,10 +23,24 @@ const GAMEPAD_BUTTON_DOWN: u32 = 0x651;
 const GAMEPAD_BUTTON_UP: u32 = 0x652;
 const GAMEPAD_ADDED: u32 = 0x653;
 const GAMEPAD_REMOVED: u32 = 0x654;
+const BACK: u8 = 4;
 const GUIDE: u8 = 5;
+const MISC1: u8 = 15;
+
+fn share_button(kind: i32, vendor: u16) -> Option<u8> {
+    // SDL's MISC1 is Capture on Xbox One/Series and Switch, but Mic on PS5.
+    match kind {
+        5 | 6 => Some(BACK), // PS4 / PS5 (including licensed controllers)
+        3 | 7 | 8 | 10 => Some(MISC1), // Xbox One, Switch Pro, left/paired Joy-Con
+        0 | 1 | 2 if vendor == 0x3537 => Some(MISC1),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Devices {
+    raw_nodes: Vec<PathBuf>,
+    capture_keys: HashMap<String, Vec<u32>>,
     count: usize,
     battery: Option<u8>,
     ids: Vec<(u16, u16)>,
@@ -37,36 +53,52 @@ enum PadAction {
     RedKey(u32),
     Control,
     Home,
-    Create,
+    Screenshot,
+    Record,
 }
 
-#[derive(Default)]
-struct Guide {
+struct ButtonGesture {
+    threshold: Duration,
+    tap: PadAction,
+    hold: PadAction,
     pressed: Option<Instant>,
     held: bool,
 }
 
-impl Guide {
+impl ButtonGesture {
+    fn guide() -> Self {
+        Self { threshold: HOLD, tap: PadAction::Control, hold: PadAction::Home, pressed: None, held: false }
+    }
+
+    fn share() -> Self {
+        Self { threshold: Duration::from_millis(700), tap: PadAction::Screenshot, hold: PadAction::Record, pressed: None, held: false }
+    }
+
+    fn cancel(&mut self) {
+        self.pressed = None;
+        self.held = false;
+    }
+
     fn button(&mut self, down: bool, now: Instant) -> Option<PadAction> {
         if down {
             self.pressed.get_or_insert(now);
             return None;
         }
-        let deadline = self.pressed.take()? + HOLD;
+        let deadline = self.pressed.take()? + self.threshold;
         if std::mem::take(&mut self.held) {
             return None;
         }
-        Some(if now < deadline {
-            PadAction::Control
-        } else {
-            PadAction::Home
-        })
+        Some(if now < deadline { self.tap } else { self.hold })
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.pressed.filter(|_| !self.held).map(|pressed| pressed + self.threshold)
     }
 
     fn tick(&mut self, now: Instant) -> Option<PadAction> {
-        if !self.held && self.pressed.is_some_and(|pressed| now >= pressed + HOLD) {
+        if self.deadline().is_some_and(|deadline| now >= deadline) {
             self.held = true;
-            return Some(PadAction::Home);
+            return Some(self.hold);
         }
         None
     }
@@ -76,7 +108,8 @@ fn dispatch<B: Backend>(state: &mut AnvilState<B>, action: PadAction) {
     let action = match action {
         PadAction::Control => HomeAction::ToggleControl,
         PadAction::Home => HomeAction::ShowHome,
-        PadAction::Create => HomeAction::OpenCreate,
+        PadAction::Screenshot => return state.capture_output(None),
+        PadAction::Record => return state.capture_output(Some(crate::recording::RecordingAction::Manual)),
         PadAction::Key(key) if owns_gamepad(state) => state.home.press_gamepad(key),
         PadAction::RedKey(code) if owns_red_gamepad(state) => {
             let Some(keyboard) = state.seat.get_keyboard() else {
@@ -125,6 +158,8 @@ extern "C" {
     fn SDL_QuitSubSystem(flags: u32);
     fn SDL_GetError() -> *const c_char;
     fn SDL_SetHint(name: *const c_char, value: *const c_char) -> bool;
+    fn SDL_GetGamepadPath(gamepad: *mut c_void) -> *const c_char;
+    fn SDL_GetGamepadType(gamepad: *mut c_void) -> i32;
     fn SDL_GetGamepadVendorForID(instance: u32) -> u16;
     fn SDL_GetGamepadProductForID(instance: u32) -> u16;
     fn SDL_OpenGamepad(instance: u32) -> *mut c_void;
@@ -137,7 +172,10 @@ extern "C" {
 struct Pad {
     handle: NonNull<c_void>,
     held_on_open: u32,
-    guide: Guide,
+    guide: ButtonGesture,
+    share: ButtonGesture,
+    share_button: Option<u8>,
+    path: Option<PathBuf>,
     identity: (u16, u16),
 }
 
@@ -191,15 +229,22 @@ impl Gamepads {
                         if let Some(pad) = NonNull::new(unsafe { SDL_OpenGamepad(event.instance) })
                         {
                             // A button already held by a game must be released before navigating Home.
-                            let held_on_open = (0..=14)
+                            let held_on_open = (0..=i32::from(MISC1))
                                 .filter(|&button| unsafe {
                                     SDL_GetGamepadButton(pad.as_ptr(), button)
                                 })
                                 .fold(0, |held, button| held | (1 << button));
+                            let path = unsafe { SDL_GetGamepadPath(pad.as_ptr()) };
+                            let path = (!path.is_null()).then(|| {
+                                PathBuf::from(std::ffi::OsStr::from_bytes(unsafe { CStr::from_ptr(path) }.to_bytes()))
+                            });
                             entry.insert(Pad {
+                                path,
                                 handle: pad,
                                 held_on_open,
-                                guide: Guide::default(),
+                                guide: ButtonGesture::guide(),
+                                share: ButtonGesture::share(),
+                                share_button: share_button(unsafe { SDL_GetGamepadType(pad.as_ptr()) }, identity.0),
                                 identity,
                             });
                             devices_changed = true;
@@ -226,8 +271,12 @@ impl Gamepads {
                             if let Some(action) = pad.guide.button(down, Instant::now()) {
                                 on_action(action);
                             }
-                        } else if !down && event.button == 4 && pad.identity.0 == 0x054c {
-                            on_action(PadAction::Create);
+                        } else if Some(event.button) == pad.share_button {
+                            if !pad.path.as_ref().is_some_and(|p| native.raw_nodes.contains(p)) {
+                                if let Some(action) = pad.share.button(down, Instant::now()) {
+                                    on_action(action);
+                                }
+                            }
                         } else if down && red && !(native.count > 0 && pad.identity.0 == 0x28de) {
                             if let Some(code) = sdl_red_key(event.button) {
                                 on_action(PadAction::RedKey(code));
@@ -247,10 +296,14 @@ impl Gamepads {
         }
         let now = Instant::now();
         for pad in self.0.values_mut() {
+            if pad.path.as_ref().is_some_and(|p| native.raw_nodes.contains(p)) { pad.share.cancel(); }
             if native.ids.contains(&pad.identity) {
-                pad.guide = Guide::default();
-            } else if let Some(action) = pad.guide.tick(now) {
-                on_action(action);
+                pad.guide.cancel();
+                pad.share.cancel();
+            } else {
+                for action in [pad.guide.tick(now), pad.share.tick(now)].into_iter().flatten() {
+                    on_action(action);
+                }
             }
         }
         devices_changed
@@ -330,7 +383,10 @@ fn red_key(button: u32) -> Option<u32> {
 pub(crate) fn install<B: Backend + 'static>(state: &AnvilState<B>, native: bool) {
     #[cfg(feature = "udev")]
     let controller = native.then(|| linux::install(state)).flatten();
-    let mut previous_native = Devices::default();
+    #[cfg(feature = "udev")]
+    let mut native_devices = Devices::default();
+    #[cfg(not(feature = "udev"))]
+    let native_devices = Devices::default();
     let mut gamepads = None;
     let mut had_focus = false;
     let period = Duration::from_millis(12);
@@ -340,15 +396,15 @@ pub(crate) fn install<B: Backend + 'static>(state: &AnvilState<B>, native: bool)
             .handle
             .insert_source(Timer::from_duration(period), move |_, _, state| {
                 #[cfg(feature = "udev")]
-                let native_devices = if let Some(controller) = &controller {
+                let native_changed = controller.as_ref().is_some_and(|controller| {
                     controller.update(state);
-                    controller.devices()
-                } else {
-                    Devices::default()
-                };
+                    controller.update_devices(&mut native_devices)
+                });
                 #[cfg(not(feature = "udev"))]
-                let native_devices = Devices::default();
+                let native_changed = false;
 
+                #[cfg(feature = "udev")]
+                if native_changed { state.controller_capture_keys.clone_from(&native_devices.capture_keys); }
                 if !state.controller_active {
                     // Windowed previews must release controllers when the host takes focus.
                     gamepads = None;
@@ -366,7 +422,7 @@ pub(crate) fn install<B: Backend + 'static>(state: &AnvilState<B>, native: bool)
                 let devices_changed = gamepads.as_mut().is_some_and(|pads| {
                     pads.poll(&native_devices, menu, red, |action| dispatch(state, action))
                 });
-                if devices_changed || previous_native != native_devices || now >= next_battery {
+                if devices_changed || native_changed || now >= next_battery {
                     let fallback = gamepads.as_ref();
                     let count = native_devices.count
                         + fallback.map_or(0, |pads| {
@@ -379,7 +435,6 @@ pub(crate) fn install<B: Backend + 'static>(state: &AnvilState<B>, native: bool)
                         .battery
                         .or_else(|| fallback.and_then(|pads| pads.battery(&native_devices)));
                     state.home.update_controller(count, battery);
-                    previous_native = native_devices;
                     next_battery = now + Duration::from_secs(5);
                 }
                 TimeoutAction::ToDuration(period)
@@ -406,10 +461,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn share_taps_capture_and_a_hold_toggles_recording_once() {
+        let start = Instant::now();
+        let mut share = ButtonGesture::share();
+        let deadline = start + Duration::from_millis(700);
+        assert!(share.button(true, start).is_none());
+        assert!(share.tick(deadline - Duration::from_millis(1)).is_none());
+        assert!(matches!(share.button(false, deadline - Duration::from_millis(1)), Some(PadAction::Screenshot)));
+        share.button(true, start);
+        assert!(matches!(share.tick(deadline), Some(PadAction::Record)));
+        assert!(share.button(true, deadline).is_none());
+        assert!(share.tick(deadline + HOLD).is_none());
+        assert!(share.button(false, deadline + HOLD).is_none());
+        share.button(true, start);
+        assert!(matches!(share.button(false, deadline), Some(PadAction::Record)));
+        share.button(true, start);
+        share.cancel();
+        assert!(share.button(false, deadline).is_none());
+        assert_eq!(share_button(6, 0x054c), Some(BACK));
+        assert_eq!(share_button(3, 0x045e), Some(MISC1));
+        assert_eq!(share_button(1, 0x3537), Some(MISC1));
+        assert_eq!(share_button(2, 0x045e), None);
+    }
+
+    #[test]
     fn guide_tap_opens_control_on_release() {
         let start = Instant::now();
         let release = start + Duration::from_millis(100);
-        let mut guide = Guide::default();
+        let mut guide = ButtonGesture::guide();
         assert!(guide.button(true, start).is_none());
         assert!(guide.tick(release).is_none());
         assert!(matches!(
@@ -422,7 +501,7 @@ mod tests {
     #[test]
     fn guide_hold_opens_home_once_and_consumes_release() {
         let start = Instant::now();
-        let mut guide = Guide::default();
+        let mut guide = ButtonGesture::guide();
         guide.button(true, start);
         assert!(matches!(guide.tick(start + HOLD), Some(PadAction::Home)));
         assert!(guide.tick(start + HOLD * 2).is_none());

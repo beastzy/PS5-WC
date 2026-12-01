@@ -1,7 +1,9 @@
 use std::{
+    cell::RefCell,
     convert::TryInto,
     process::Command,
     sync::atomic::Ordering,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -81,6 +83,13 @@ use smithay::{
 #[derive(Default)]
 struct Shown;
 
+struct LaunchProbe {
+    serial: u64,
+    steam_requested: bool,
+    identity: Identity,
+    time: Instant,
+}
+
 pub(crate) fn has_buffer(surface: &WlSurface) -> bool {
     smithay::backend::renderer::utils::with_renderer_surface_state(surface, |state| state.buffer().is_some())
         .unwrap_or(false)
@@ -133,10 +142,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     if self.home.control_open() {
                         self.toggle_console_control();
                     }
-                    let group = self
-                        .focused_console_game()
-                        .map_or_else(|| "Desktop".into(), |game| format!("Steam-{}", game.app_id));
-                    self.capture.recording.toggle(action, group);
+                    self.capture_output(Some(action));
                 }
             }
             HomeAction::PlayCapture(path) => {
@@ -290,9 +296,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     if self.home.control_open() {
                         self.toggle_console_control();
                     }
-                    let group = self.focused_console_game()
-                        .map_or_else(|| "Desktop".into(), |game| format!("Steam-{}", game.app_id));
-                    self.capture.queue(group);
+                    self.capture_output(None);
                 }
             }
             HomeAction::ShowHome => self.show_console_home(),
@@ -403,6 +407,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     pub(crate) fn launching_console_window(&self) -> Option<&WindowElement> {
         let id = &self.home.launch.as_ref()?.id;
         self.console_games.iter().find(|game| &game.app_id == id).map(|game| &game.window)
+    }
+
+    pub(crate) fn capture_output(&mut self, recording: Option<crate::recording::RecordingAction>) {
+        let game = self.focused_console_game().or_else(|| {
+            let window = self.control_return.as_ref().filter(|_| self.home.control_open())?;
+            self.console_games.iter().find(|game| game.window == *window)
+        });
+        let group = game.map_or_else(|| "Desktop".into(), |game| format!("Steam-{}", game.app_id));
+        if let Some(action) = recording {
+            self.capture.recording.toggle(action, group);
+        } else {
+            self.capture.queue(group);
+        }
     }
 
     fn focused_console_game(&self) -> Option<&ActiveGame> {
@@ -538,10 +555,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 
-    pub(crate) fn console_window_commit(&mut self, surface: &WlSurface) {
-        let Some(window) = self.window_for_surface(surface) else {
-            return;
-        };
+    pub(crate) fn console_window_commit(&mut self, window: WindowElement, surface: &WlSurface) {
         if !has_buffer(surface) {
             self.console_window_gone(&window);
             return;
@@ -550,6 +564,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 
     fn focus_new_console_window(&mut self, window: WindowElement, surface: &WlSurface) {
+        let pending = self.home.launch.as_ref();
+        // A mapped client can commit hundreds of frames per second. Only a new
+        // window or a still-unmatched launch needs identification and placement.
+        let already_shown = window.0.user_data().get::<Shown>().is_some();
+        if already_shown && pending.is_none_or(|launch| launch.ready_at.is_some()) {
+            return;
+        }
         if window.0.bbox().size.is_empty() {
             return;
         }
@@ -561,11 +582,28 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         {
             return;
         }
-        let pending = self.home.launch.as_ref();
-        if pending.is_none() && window.0.user_data().get::<Shown>().is_some() {
-            return;
-        }
         let identity = Identity::read(&window, surface, &self.display_handle);
+        if let Some(launch) = pending.filter(|launch| already_shown && launch.ready_at.is_none()) {
+            // Previously shown clients may still animate while Proton starts.
+            // A newly mapping game must be checked on every commit as its role
+            // and process settle, even if it only commits one final frame.
+            let mut last = window.0.user_data()
+                .get_or_insert(|| RefCell::new(None::<LaunchProbe>)).borrow_mut();
+            let now = Instant::now();
+            if last.as_ref().is_some_and(|last| {
+                last.serial == launch.serial && last.identity == identity
+                    && last.steam_requested == self.steam_ui_requested
+                    && now.duration_since(last.time) < Duration::from_millis(100)
+            }) {
+                return;
+            }
+            *last = Some(LaunchProbe {
+                serial: launch.serial,
+                steam_requested: self.steam_ui_requested,
+                identity: identity.clone(),
+                time: now,
+            });
+        }
         if !self.steam_ui_requested && identity.is_steam_ui() {
             window.0.user_data().insert_if_missing(Shown::default);
             window.set_hidden(true);
@@ -594,6 +632,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let session = GameSession::start(
                     &self.home.root, &id, &title, pid, self.socket_name.as_deref(), display,
                 );
+                self.home.promote_recent_game(&id);
                 self.home.running_games.insert(id.clone());
                 self.console_games.push(ActiveGame { app_id: id, window: window.clone(), session });
                 window.0.user_data().insert_if_missing(Shown::default);
@@ -659,6 +698,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 
     pub(crate) fn focus_game_or_app(&mut self, window: WindowElement) {
+        if let Some(game) = self.console_games.iter().find(|game| game.window == window) {
+            self.home.promote_recent_game(&game.app_id);
+        }
         if window.hidden() {
             if let Some(player) = window.0.user_data().get::<crate::apps::MediaWindow>() {
                 player.pause(false);
@@ -765,7 +807,6 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         debug!(?keycode, ?state, "key");
         let serial = SCOUNTER.next_serial();
         let time = Event::time_msec(&evt);
-        let mut suppressed_keys = self.suppressed_keys.clone();
         let keyboard = self.seat.get_keyboard().unwrap();
 
         for layer in self.layer_shell_state.layer_surfaces().rev() {
@@ -837,7 +878,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                             });
 
                             if action.is_some() {
-                                suppressed_keys.push(keysym);
+                                state_data.suppressed_keys.push(keysym);
                             }
 
                             action
@@ -847,9 +888,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                             FilterResult::Forward
                         }
                     } else {
-                        let suppressed = suppressed_keys.contains(&keysym);
+                        let suppressed = state_data.suppressed_keys.contains(&keysym);
                         if suppressed {
-                            suppressed_keys.retain(|k| *k != keysym);
+                            state_data.suppressed_keys.retain(|k| *k != keysym);
                             FilterResult::Intercept(KeyAction::None)
                         } else {
                             FilterResult::Forward
@@ -859,7 +900,6 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             )
             .unwrap_or(KeyAction::None);
 
-        self.suppressed_keys = suppressed_keys;
         action
     }
 

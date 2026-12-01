@@ -1,4 +1,6 @@
 //! Persistent renderer textures for the regions of Home that change independently.
+mod settings;
+
 use std::{collections::{HashMap, VecDeque}, time::Instant};
 
 use cairo::{Context, Format, ImageSurface, Operator};
@@ -53,33 +55,33 @@ pub(super) struct Scene {
     carousel_title: Option<Layer>,
     carousel_tiles: [Vec<Option<Layer>>; 2],
     details_cache: VecDeque<(DetailKey, Option<Layer>)>,
-    carousel_achievements: Option<Layer>,
+    carousel_achievements: VecDeque<((super::steam_achievements::GameProgress, bool), Option<Layer>)>,
     hero_cache: VecDeque<(usize, Option<Layer>)>,
-    details_position: Option<(Layer, Details)>,
-    previous_details: Option<(Layer, Details)> ,
     notices: Option<Layer>,
+    capture_notice: Option<Layer>,
     control: Option<Layer>,
     control_panel: Option<Layer>,
     control_scrim: Option<Layer>,
     launch_cover: Option<Layer>,
     panels: Option<Layer>,
     hub_background: Option<Layer>,
+    settings: settings::SettingsLayers,
     welcome_cards: Option<Layer>,
     welcome_backdrop: Option<Layer>,
-    carousel_backdrop: Option<(Page, usize, Layer)>,
-    outgoing_backdrop: Option<(Page, usize, Layer)>,
-    backdrop_progress: f64,
+    current_tile: Option<PresentedTile>,
+    outgoing_tile: Option<PresentedTile>,
+    last_blend: f64,
     library_tiles: HashMap<usize, Layer>,
     library_heading: Option<Layer>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Details {
-    page: Page,
-    index: usize,
-    region: Region,
-    opacity: f64,
-    offset: f64,
+// Keep the exact textures shown on the previous tile. Rapid input only moves
+// the carousel until the final selection has met its presentation deadline.
+#[derive(Debug)]
+struct PresentedTile {
+    selection: (Page, usize),
+    backdrop: Layer,
+    details: [Option<(Layer, Region)>; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,10 +165,10 @@ struct Region {
     height: i32,
 }
 
-fn raster_size(region: Region, divisor: i32) -> (i32, i32) {
+fn raster_size(region: Region, divisor: f64) -> (i32, i32) {
     (
-        (region.width + divisor - 1) / divisor,
-        (region.height + divisor - 1) / divisor,
+        (f64::from(region.width) / divisor).ceil().max(1.0) as i32,
+        (f64::from(region.height) / divisor).ceil().max(1.0) as i32,
     )
 }
 
@@ -178,13 +180,14 @@ struct Output {
 }
 
 impl Output {
-    // One viewport pixel need not correspond to a fresh CPU-rasterized
-    // sample when the artwork itself has already reached its source resolution.
-    fn backdrop_divisor(self, art: Option<&ImageSurface>) -> i32 {
-        art.map_or(1, |art| {
-            let upscale = (f64::from(self.width) / f64::from(art.width()))
-                .max(f64::from(self.height) / f64::from(art.height()));
-            (upscale / 1.4).floor().max(1.0) as i32
+    // Keep every source pixel visible in the center crop. The renderer scales
+    // this texture to the output during the fade, without first upscaling it
+    // on the CPU and transferring those extra pixels.
+    fn backdrop_divisor(self, art: Option<&ImageSurface>) -> f64 {
+        art.map_or(1.0, |art| {
+            (f64::from(self.width) / f64::from(art.width()))
+                .max(f64::from(self.height) / f64::from(art.height()))
+                .max(1.0)
         })
     }
 
@@ -216,7 +219,7 @@ impl Output {
         renderer: &mut R,
         slot: &mut Option<Layer>,
         region: Region,
-        divisor: i32,
+        divisor: impl Into<f64>,
         opaque: bool,
         rev: Revision,
         alpha: f64,
@@ -229,7 +232,7 @@ impl Output {
         if alpha <= 0.0 {
             return;
         }
-        let raster = raster_size(region, divisor);
+        let raster = raster_size(region, divisor.into());
         let layer = match slot {
             Some(layer) if layer.raster == raster && layer.opaque == opaque => layer,
             _ => slot.insert(Layer::new(raster, opaque)),
@@ -321,15 +324,15 @@ impl Scene {
         self.carousel_title = None;
         self.details_cache.retain(|(key, _)| key.page != Page::Games);
         self.hero_cache.clear();
-        self.details_position = None;
-        self.previous_details = None;
+        self.current_tile = None;
+        self.outgoing_tile = None;
     }
 
     pub(super) fn invalidate_apps(&mut self) {
         self.carousel_tiles[1].clear();
         self.details_cache.retain(|(key, _)| key.page != Page::Apps);
-        self.details_position = None;
-        self.previous_details = None;
+        self.current_tile = None;
+        self.outgoing_tile = None;
     }
 
     pub(super) fn render<R>(
@@ -356,6 +359,20 @@ impl Scene {
         };
         let whole = output.band(0.0, layout.height);
         let mut elements = Vec::with_capacity(5);
+        if let Some((notice, alpha)) = home.status.capture_at(now) {
+            use super::CaptureNotice;
+            let x = (DESIGN_WIDTH - CaptureNotice::WIDTH) / 2.0;
+            let y = layout.y(50.0);
+            let bounds = output.region(x, y, x + CaptureNotice::WIDTH, y + CaptureNotice::HEIGHT);
+            output.add(
+                &mut elements, renderer, &mut self.capture_notice, bounds, 1, false,
+                Revision::fixed(notice as u64, 0), if home.reduced_motion { 1.0 } else { alpha }, 0.0,
+                |cr| notice.paint(cr, x, y),
+            );
+        }
+        if !home.uses_keyboard() && home.launch.is_none() {
+            return elements;
+        }
         let intro = home.intro_at(now);
         let version = home.version;
 
@@ -507,6 +524,16 @@ impl Scene {
             self.library_heading = None;
         }
 
+        if home.visible && home.page == Page::Settings
+            && matches!(home.overlay, Overlay::None | Overlay::Control) && home.notice.is_none()
+        {
+            self.render_settings(home, renderer, &mut elements, output, layout, whole, time, minute);
+            return elements;
+        }
+        if home.page != Page::Settings && self.settings.snapshot.is_some() {
+            self.settings = Default::default();
+        }
+
         if !home.visible
             || (!control_open && home.overlay != Overlay::None)
             || home.page == Page::Settings
@@ -551,24 +578,28 @@ impl Scene {
             |cr| home.paint_header(cr, layout, time),
         );
         let index = home.selected();
-        let progress = home.carousel_motion.as_ref().map_or(1.0, |motion| motion.detail_progress(now));
-        let old = self.details_position.take();
-        if let Some((layer, details)) = old {
-            if (details.page, details.index) == (home.page, index) {
-                self.details_position = Some((layer, details));
-            } else if progress < 1.0 && details.page == home.page {
-                // When input retargets a transition, keep whichever details
-                // texture contributed the most to the last displayed frame.
-                if self.previous_details.as_ref().is_none_or(|(_, previous)| details.opacity >= previous.opacity) {
-                    self.previous_details = Some((layer, details));
-                }
+        let selection = (home.page, index);
+        let progress = home.carousel_motion.as_ref().map_or(1.0, |motion| {
+            if home.page == Page::Games { motion.backdrop_progress(now) } else { motion.detail_progress(now) }
+        });
+        if self.current_tile.as_ref().is_some_and(|tile| tile.selection != selection) {
+            let last = self.current_tile.take();
+            if self.outgoing_tile.is_none() || self.last_blend >= 0.5 {
+                self.outgoing_tile = last;
             }
         }
-        if progress >= 1.0 || self.previous_details.as_ref().is_some_and(|(_, details)| details.page != home.page) {
-            self.previous_details = None;
+        if progress >= 1.0 || self.outgoing_tile.as_ref().is_some_and(|tile| {
+            tile.selection.0 != home.page || tile.selection == selection
+        }) {
+            self.outgoing_tile = None;
         }
+        let blend = if self.outgoing_tile.is_some() { progress } else { 1.0 };
+        self.last_blend = blend;
+        let opacity = info * blend;
+        let offset = layout.y(27.0) * (1.0 - info);
+        let mut details = [None, None];
         if let Some((left, top, right, logo)) =
-            (progress > 0.0).then(|| home.info_bounds(layout)).flatten()
+            (opacity > 0.0).then(|| home.info_bounds(layout)).flatten()
         {
             let key = DetailKey {
                 page: home.page,
@@ -580,8 +611,6 @@ impl Scene {
             };
             let slot = lru(&mut self.details_cache, key, 4);
             let bounds = output.region(left, top, right, layout.y(1690.0));
-            let opacity = info * progress;
-            let offset = layout.y(27.0) * (1.0 - opacity);
             output.add(
                 &mut elements,
                 renderer,
@@ -594,44 +623,38 @@ impl Scene {
                 offset,
                 |cr| home.paint_info(cr, layout),
             );
-            if let Some(layer) = slot.as_ref().filter(|_| opacity > 0.0) {
-                self.details_position = Some((layer.clone(), Details { page: home.page, index, region: bounds, opacity, offset }));
+            details[0] = slot.clone().map(|layer| (layer, bounds));
+        }
+        if opacity > 0.0 {
+            if home.welcome_selected() {
+                let bounds = output.band(layout.y(795.0), layout.height);
+                output.add(
+                    &mut elements, renderer, &mut self.welcome_cards, bounds, 1, false,
+                    Revision::fixed(version, home.art_revision), opacity, offset,
+                    |cr| home.paint_welcome_cards(cr, layout),
+                );
+                details[1] = self.welcome_cards.clone().map(|layer| (layer, bounds));
+            } else if let Some(achievements) = home.carousel_achievement_progress() {
+                let Rect(x, y, w, h) = Home::carousel_achievement_rect(layout);
+                let bounds = output.region(x, y, x + w, y + h);
+                // Distinct values need distinct buffers while both cards are visible.
+                let slot = lru(&mut self.carousel_achievements, (achievements, home.high_contrast), 2);
+                output.add(
+                    &mut elements, renderer, slot, bounds, 1, false, Revision::fixed(0, 0),
+                    opacity, offset, |cr| home.paint_carousel_achievements(cr, layout, achievements),
+                );
+                details[1] = slot.clone().map(|layer| (layer, bounds));
             }
         }
-        if let Some((layer, details)) = &self.previous_details {
-            let region = details.region;
-            let y = f64::from(region.y) + (details.offset - progress * layout.y(14.0)) * f64::from(output.width) / DESIGN_WIDTH;
-            output.add_element(
-                &mut elements, renderer, layer, (f64::from(region.x), y),
-                (f64::from(region.width), f64::from(region.height)),
-                details.opacity * (1.0 - progress), false, None,
-            );
-        }
-        if let Some(achievements) = home.carousel_achievement_progress() {
-            let Rect(x, y, w, h) = Home::carousel_achievement_rect(layout);
-            let opacity = info * progress;
-            output.add(
-                &mut elements,
-                renderer,
-                &mut self.carousel_achievements,
-                output.region(x, y, x + w, y + h),
-                1,
-                false,
-                Revision::fixed(version, index as u64),
-                opacity,
-                layout.y(27.0) * (1.0 - opacity),
-                |cr| home.paint_carousel_achievements(cr, layout, achievements),
-            );
-        }
-        if home.welcome_selected() {
-            let opacity = info * progress;
-            output.add(
-                &mut elements, renderer, &mut self.welcome_cards,
-                output.band(layout.y(795.0), layout.height), 1, false,
-                Revision::fixed(version, home.art_revision), opacity,
-                layout.y(32.0) * (1.0 - opacity),
-                |cr| home.paint_welcome_cards(cr, layout),
-            );
+        if let Some(previous) = &self.outgoing_tile {
+            for (layer, region) in previous.details.iter().flatten() {
+                output.add_element(
+                    &mut elements, renderer, layer,
+                    (f64::from(region.x), f64::from(region.y) + offset * f64::from(output.width) / DESIGN_WIDTH),
+                    (f64::from(region.width), f64::from(region.height)),
+                    info * (1.0 - blend), false, None,
+                );
+            }
         }
         self.render_carousel(
             home,
@@ -643,42 +666,21 @@ impl Scene {
             entrance,
             moving,
         );
-        let target = (home.page, index);
-        let progress = home.carousel_motion.as_ref().map_or(1.0, |motion| motion.backdrop_progress(now));
-        if progress >= 1.0
-            || self.outgoing_backdrop.as_ref().is_some_and(|(page, index, _)| {
-                *page != target.0 || (*page, *index) == target
-            })
-        {
-            self.outgoing_backdrop = None;
-        }
-        if target.0 == Page::Games && progress < 1.0 {
-            if let Some((page, index, layer)) = &self.carousel_backdrop {
-                if (*page, *index) != target
-                    && *page == target.0
-                    && (self.outgoing_backdrop.is_none() || self.backdrop_progress >= 0.5)
-                {
-                    self.outgoing_backdrop = Some((*page, *index, layer.clone()));
-                }
+        if let Some(previous) = &self.outgoing_tile {
+            if home.page == Page::Games || blend == 0.0 {
+                output.add_element(
+                    &mut elements, renderer, &previous.backdrop, (0.0, 0.0),
+                    (f64::from(whole.width), f64::from(whole.height)),
+                    1.0 - blend, true, None,
+                );
+            }
+            if blend == 0.0 {
+                return elements;
             }
         }
-        if let Some((_, _, previous)) = &self.outgoing_backdrop {
-            output.add_element(
-                &mut elements, renderer, previous, (0.0, 0.0),
-                (f64::from(whole.width), f64::from(whole.height)),
-                1.0 - progress, true, None,
-            );
-        }
-
-        // Keep the last backdrop until the selection settles. Tiles passed
-        // during browsing never need a full-screen texture.
-        if progress == 0.0 && self.outgoing_backdrop.is_some() {
-            return elements;
-        }
-
         let backdrop = if home.welcome_selected() {
             let wallpaper = home.welcome_wallpaper();
-            let divisor = wallpaper.as_ref().map_or(2, |art| output.backdrop_divisor(Some(art)));
+            let divisor = wallpaper.as_ref().map_or(2.0, |art| output.backdrop_divisor(Some(art)));
             output.add(
                 &mut elements, renderer, &mut self.welcome_backdrop, whole, divisor, true,
                 Revision::fixed(home.welcome_theme(), u64::from(wallpaper.is_some())), 1.0, 0.0,
@@ -703,8 +705,7 @@ impl Scene {
             );
             slot.as_ref()
         };
-        self.carousel_backdrop = backdrop.map(|layer| (target.0, target.1, layer.clone()));
-        self.backdrop_progress = if self.outgoing_backdrop.is_some() { progress } else { 1.0 };
+        self.current_tile = backdrop.cloned().map(|backdrop| PresentedTile { selection, backdrop, details });
         elements
     }
 
@@ -842,7 +843,7 @@ impl Scene {
         output.add(
             elements,
             renderer,
-            &mut self.background,
+            &mut self.hub_background,
             whole,
             1,
             true,
@@ -990,8 +991,10 @@ impl Scene {
                     }
                 }
             }
-            if grow > 0.0 {
-                focus_tiles.push((index, rect, if ring_visible { grow } else { 0.0 }));
+            // On rapid reversals several tiles can retain tiny amounts of
+            // growth long after their focus stroke has become invisible.
+            if ring_visible && grow > 0.01 {
+                focus_tiles.push((index, rect, grow));
                 if entry.is_none() {
                     continue;
                 }
@@ -1047,7 +1050,9 @@ impl Scene {
                 (left.min(*x), top.min(*y), right.max(x + size), bottom.max(y + size))
             },
         );
-        let mut region = output.region(left - 80.0, top - 16.0, right + 80.0, bottom + 68.0);
+        // Only the Apps carousel draws a caption underneath the focus ring.
+        let (margin, below) = if home.page == Page::Apps { (80.0, 68.0) } else { (16.0, 16.0) };
+        let mut region = output.region(left - margin, top - 16.0, right + margin, bottom + below);
         let aligned_width = ((region.width + 127) / 128 * 128).min(output.width);
         region.x = region.x.min(output.width - aligned_width);
         region.width = aligned_width;

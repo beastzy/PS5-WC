@@ -27,16 +27,11 @@ use smithay::{
         buffer::BufferHandler,
         compositor::{
             add_blocker, add_pre_commit_hook, get_parent, is_sync_subsurface, with_states,
-            with_surface_tree_upward, BufferAssignment, CompositorClientState, CompositorHandler,
-            CompositorState, SurfaceAttributes, TraversalAction,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
         },
         dmabuf::get_dmabuf,
-        shell::{
-            wlr_layer::{
-                Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
-                WlrLayerShellState,
-            },
-            xdg::XdgToplevelSurfaceData,
+        shell::wlr_layer::{
+            Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler, WlrLayerShellState,
         },
     },
 };
@@ -235,6 +230,9 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
+        with_states(surface, |states| {
+            states.data_map.insert_if_missing(|| RefCell::new(SurfaceData::default()));
+        });
         add_pre_commit_hook::<Self, _>(surface, move |state, _dh, surface| {
             #[cfg(feature = "udev")]
             let mut acquire_point = None;
@@ -294,6 +292,7 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
         on_commit_buffer_handler::<Self>(surface);
         self.backend_data.early_import(surface);
 
+        let mut committed_window = None;
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
@@ -314,8 +313,9 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
 
                     if let Some(buffer_offset) = buffer_offset {
                         let current_loc = self.space.element_location(&window).unwrap();
-                        self.space.map_element(window, current_loc + buffer_offset, false);
+                        self.space.map_element(window.clone(), current_loc + buffer_offset, false);
                     }
+                    committed_window = Some(window);
                 }
             }
         }
@@ -359,7 +359,7 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
         }
 
         // Include fullscreen in the first configure so an app never starts at a floating size.
-        if let Some(window) = self.window_for_surface(surface) {
+        if let Some(window) = &committed_window {
             if window
                 .0
                 .toplevel()
@@ -367,15 +367,17 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
                 && window.is_normal_toplevel()
                 && !window.has_fullscreen_placement()
                 && self.home.launch.as_ref().is_none_or(|launch| {
-                    crate::window::Identity::read(&window, surface, &self.display_handle)
+                    crate::window::Identity::read(window, surface, &self.display_handle)
                         .matches_game(&launch.id, &launch.title)
                 })
             {
-                self.fullscreen_window(&window, None);
+                self.fullscreen_window(window, None);
             }
         }
-        ensure_initial_configure(surface, &self.space, &mut self.popups);
-        self.console_window_commit(surface);
+        ensure_initial_configure(surface, committed_window.as_ref(), &self.space, &mut self.popups);
+        if let Some(window) = committed_window {
+            self.console_window_commit(window, surface);
+        }
     }
 }
 
@@ -428,37 +430,16 @@ pub struct SurfaceData {
     pub resize_state: ResizeState,
 }
 
-fn ensure_initial_configure(surface: &WlSurface, space: &Space<WindowElement>, popups: &mut PopupManager) {
-    with_surface_tree_upward(
-        surface,
-        (),
-        |_, _, _| TraversalAction::DoChildren(()),
-        |_, states, _| {
-            states
-                .data_map
-                .insert_if_missing(|| RefCell::new(SurfaceData::default()));
-        },
-        |_, _, _| true,
-    );
-
-    if let Some(window) = space
-        .elements()
-        .find(|window| window.wl_surface().map(|s| &*s == surface).unwrap_or(false))
-        .cloned()
-    {
-        // send the initial configure if relevant
+fn ensure_initial_configure(
+    surface: &WlSurface,
+    window: Option<&WindowElement>,
+    space: &Space<WindowElement>,
+    popups: &mut PopupManager,
+) {
+    if let Some(window) = window {
         #[cfg_attr(not(feature = "xwayland"), allow(irrefutable_let_patterns))]
         if let Some(toplevel) = window.0.toplevel() {
-            let initial_configure_sent = with_states(surface, |states| {
-                states
-                    .data_map
-                    .get::<XdgToplevelSurfaceData>()
-                    .unwrap()
-                    .lock()
-                    .unwrap()
-                    .initial_configure_sent
-            });
-            if !initial_configure_sent {
+            if !toplevel.is_initial_configure_sent() {
                 toplevel.send_configure();
             }
         }

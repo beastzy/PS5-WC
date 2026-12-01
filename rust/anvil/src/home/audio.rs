@@ -282,14 +282,36 @@ fn run(root: PathBuf, receiver: mpsc::Receiver<Message>) {
     let mut playing = false;
     let mut requested = false;
     let mut pending = Vec::new();
-    let mut samples = vec![0.0; 2048 * 2];
+    // Music has its own stream, so a longer decode buffer absorbs scheduling
+    // delays without delaying navigation effects or pausing music on launch.
+    let chunk = theme.as_ref().map_or(0, |track| {
+        (track.info.sample_rate as usize / 8).max(1) * track.info.channels as usize
+    });
+    let mut samples = vec![0.0; chunk];
     let mut next_device_attempt = std::time::Instant::now();
     loop {
-        match receiver.recv_timeout(Duration::from_millis(12)) {
-            Ok(Message::Music(enabled)) => requested = enabled,
-            Ok(Message::Cue(cue)) => pending.push(cue),
-            Err(RecvTimeoutError::Timeout) => (),
-            Err(RecvTimeoutError::Disconnected) => break,
+        let timeout = if device.is_none() {
+            Some(next_device_attempt.saturating_duration_since(std::time::Instant::now()))
+        } else if requested && music.is_some() {
+            Some(Duration::from_millis(60))
+        } else {
+            None
+        };
+        let message = match timeout {
+            Some(timeout) => match receiver.recv_timeout(timeout) {
+                Ok(message) => Some(message),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => {
+                let Ok(message) = receiver.recv() else { break };
+                Some(message)
+            }
+        };
+        match message {
+            Some(Message::Music(enabled)) => requested = enabled,
+            Some(Message::Cue(cue)) => pending.push(cue),
+            None => (),
         }
         if device.is_none() && std::time::Instant::now() >= next_device_attempt {
             device = Device::open();
@@ -340,7 +362,7 @@ fn run(root: PathBuf, receiver: mpsc::Receiver<Message>) {
                 }
             }
             if playing
-                && unsafe { SDL_GetAudioStreamQueued(music.0.as_ptr()) } < 2048 * track.info.channels * 4
+                && unsafe { SDL_GetAudioStreamQueued(music.0.as_ptr()) } < std::mem::size_of_val(samples.as_slice()) as i32
             {
                 let mut read = track.read(&mut samples);
                 if read == 0 && track.rewind() {

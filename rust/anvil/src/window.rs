@@ -6,6 +6,7 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Identity {
     names: Vec<String>,
     title: String,

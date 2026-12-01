@@ -292,21 +292,6 @@ impl Home {
             return HomeAction::None;
         };
         if self.page == Page::Games {
-            if let Some(index) = self.games.iter().position(|game| game.id == entry.id) {
-                super::move_to_front(&mut self.games, index);
-            } else {
-                self.games.insert(0, entry.clone());
-            }
-            self.save_recent_order("game_order", &self.games);
-            self.favorites.prioritize(Page::Games, &mut self.games);
-            self.game = self
-                .games
-                .iter()
-                .take(HOME_LIMIT)
-                .position(|game| game.id == entry.id)
-                .map_or(0, |index| index + 1);
-            self.library.revision = self.library.revision.wrapping_add(1);
-            self.scene.invalidate_games();
             HomeAction::LaunchGame {
                 id: entry.id,
                 title: entry.label,
@@ -343,7 +328,7 @@ impl Home {
         }
     }
 
-    fn save_recent_order(&self, file: &str, entries: &[Entry]) {
+    pub(super) fn save_recent_order(&self, file: &str, entries: &[Entry]) {
         let mut order = String::new();
         for entry in entries.iter().take(HOME_LIMIT) {
             order.push_str(&entry.id);

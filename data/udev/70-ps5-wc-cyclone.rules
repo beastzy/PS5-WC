@@ -1,0 +1,2 @@
+# The active local seat needs the Cyclone 2 vendor report to distinguish tap from hold.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3537", ATTRS{idProduct}=="100b|0575", TAG+="uaccess"

@@ -144,6 +144,8 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub(crate) console_games: Vec<ActiveGame>,
     pub(crate) control_return: Option<WindowElement>,
     pub(crate) switcher_windows: Vec<WindowElement>,
+    #[cfg(feature = "udev")]
+    pub(crate) controller_capture_keys: HashMap<String, Vec<u32>>,
     pub(crate) controller_active: bool,
     pub backend_data: BackendData,
     pub socket_name: Option<String>,
@@ -761,6 +763,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             console_games: Vec::new(),
             control_return: None,
             switcher_windows: Vec::new(),
+            #[cfg(feature = "udev")]
+            controller_capture_keys: HashMap::new(),
             controller_active: false,
         }
     }
@@ -838,64 +842,29 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
         #[allow(clippy::mutable_key_type)]
         let mut clients: HashMap<ClientId, Client> = HashMap::new();
-        self.space.elements().for_each(|window| {
-            window.with_surfaces(|surface, states| {
-                if let Some(mut commit_timer_state) = states
-                    .data_map
-                    .get::<CommitTimerBarrierStateUserData>()
-                    .map(|commit_timer| commit_timer.lock().unwrap())
-                {
-                    commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
+        let mut signal_due = |surface: &WlSurface, states: &smithay::wayland::compositor::SurfaceData| {
+            let signalled = states.data_map.get::<CommitTimerBarrierStateUserData>()
+                .is_some_and(|timer| timer.lock().unwrap().signal_until(frame_target));
+            if signalled {
+                if let Some(client) = surface.client() {
                     clients.insert(client.id(), client);
                 }
-            });
-        });
-
-        let map = smithay::desktop::layer_map_for_output(output);
-        for layer_surface in map.layers() {
-            layer_surface.with_surfaces(|surface, states| {
-                if let Some(mut commit_timer_state) = states
-                    .data_map
-                    .get::<CommitTimerBarrierStateUserData>()
-                    .map(|commit_timer| commit_timer.lock().unwrap())
-                {
-                    commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
-                }
-            });
+            }
+        };
+        for window in self.space.elements() {
+            window.with_surfaces(&mut signal_due);
         }
-        // Drop the lock to the layer map before calling blocker_cleared, which might end up
-        // calling the commit handler which in turn again could access the layer map.
-        std::mem::drop(map);
-
+        {
+            let map = smithay::desktop::layer_map_for_output(output);
+            for layer in map.layers() {
+                layer.with_surfaces(&mut signal_due);
+            }
+        }
         if let CursorImageStatus::Surface(ref surface) = self.cursor_status {
-            with_surfaces_surface_tree(surface, |surface, states| {
-                if let Some(mut commit_timer_state) = states
-                    .data_map
-                    .get::<CommitTimerBarrierStateUserData>()
-                    .map(|commit_timer| commit_timer.lock().unwrap())
-                {
-                    commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
-                }
-            });
+            with_surfaces_surface_tree(surface, &mut signal_due);
         }
-
-        if let Some(surface) = self.dnd_icon.as_ref().map(|icon| &icon.surface) {
-            with_surfaces_surface_tree(surface, |surface, states| {
-                if let Some(mut commit_timer_state) = states
-                    .data_map
-                    .get::<CommitTimerBarrierStateUserData>()
-                    .map(|commit_timer| commit_timer.lock().unwrap())
-                {
-                    commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
-                }
-            });
+        if let Some(icon) = &self.dnd_icon {
+            with_surfaces_surface_tree(&icon.surface, &mut signal_due);
         }
 
         let dh = self.display_handle.clone();
@@ -972,10 +941,11 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 }
             });
 
-            if self.space.outputs_for_element(window).contains(output) {
+            let outputs = self.space.outputs_for_element(window);
+            if outputs.contains(output) {
                 // Let the game draw its next frames while the launch art still covers it.
                 if covered_game == Some(window)
-                    && self.space.outputs_for_element(window).first() == Some(output)
+                    && outputs.first() == Some(output)
                 {
                     window.send_frame(output, time, None, |_, _| Some(output.clone()));
                 } else {

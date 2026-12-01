@@ -33,6 +33,16 @@ for entry in "$session_dir"/*.desktop; do
     fi
 done
 
+rule=/etc/udev/rules.d/70-ps5-wc-cyclone.rules
+if cmp -s "$root/data/udev/70-ps5-wc-cyclone.rules" "$rule"; then
+    if "$dry_run"; then
+        printf 'Would remove GameSir access rule: %s\n' "$rule"
+    else
+        sudo rm -f -- "$rule"
+        sudo udevadm control --reload-rules
+    fi
+fi
+
 for build in debug release; do
     binary="$root/rust/target/$build/ps5-wc"
     [ -f "$binary" ] || continue

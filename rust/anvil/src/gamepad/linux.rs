@@ -1,10 +1,15 @@
 //! Read physical gamepads on the active Linux seat. Grab while the menu or
 //! Red's keyboard bridge owns input, and observe Guide during gameplay.
+mod cyclone;
+
 use std::{
     collections::HashMap,
     ffi::{c_int, c_long, c_uint, c_void},
     fs::{File, OpenOptions},
-    os::unix::{fs::OpenOptionsExt, io::AsRawFd},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::fs::OpenOptionsExt,
+    },
     path::{Path, PathBuf},
     ptr::NonNull,
     sync::{
@@ -19,11 +24,15 @@ use smithay::{
     input::keyboard::Keysym,
     reexports::{
         calloop::channel::{channel, Event},
+        rustix::{
+            event::{eventfd, poll, EventfdFlags, PollFd, PollFlags, Timespec},
+            io::{read, retry_on_intr, write},
+        },
         udev,
     },
 };
 
-use super::{dispatch, owns_gamepad, owns_red_gamepad, red_key, Guide, PadAction};
+use super::{dispatch, owns_gamepad, owns_red_gamepad, red_key, ButtonGesture, PadAction};
 use crate::{state::Backend, AnvilState};
 
 const INACTIVE: u8 = 0;
@@ -66,14 +75,20 @@ extern "C" {
 
 struct Pad {
     dev: NonNull<c_void>,
-    _file: File,
+    file: File,
+    more_events: bool,
+    retry_grab: Option<Instant>,
     battery: Option<PathBuf>,
-    guide: Guide,
+    guide: ButtonGesture,
+    share: ButtonGesture,
+    hardware: PathBuf,
+    gamepad: bool,
+    capture_keys: Vec<u32>,
     grabbed: bool,
 }
 
 impl Pad {
-    fn open(path: &Path, battery: Option<PathBuf>) -> Option<Self> {
+    fn open(path: &Path, hardware: PathBuf, battery: Option<PathBuf>, primary: bool, playstation: bool) -> Option<Self> {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(smithay::reexports::rustix::fs::OFlags::NONBLOCK.bits() as i32)
@@ -83,11 +98,31 @@ impl Pad {
         if unsafe { libevdev_new_from_fd(file.as_raw_fd(), &mut dev) } != 0 {
             return None;
         }
+        let has = |code| unsafe { libevdev_has_event_code(dev, EV_KEY, code) != 0 };
+        let gamepad = primary && has(BTN_SOUTH);
+        let vendor = unsafe { libevdev_get_id_vendor(dev) };
+        let product = unsafe { libevdev_get_id_product(dev) };
+        let playstation = playstation || (vendor == 0x054c && matches!(product, 0x05c4 | 0x09cc | 0x0ba0 | 0x0ce6 | 0x0df2));
+        let mut capture_keys: Vec<_> = [99, 167, 210, 212].into_iter().filter(|&k| has(k)).collect();
+        if gamepad {
+            // Select is Share/Create on PlayStation, and View/Minus on other layouts.
+            if playstation && has(0x13a) { capture_keys.push(0x13a); }
+            if vendor == 0x057e && has(0x135) { capture_keys.push(0x135); }
+            if has(0x2c0) && !(0x2c1..=0x2c3).all(has) { capture_keys.push(0x2c0); }
+        }
+        if !gamepad && capture_keys.is_empty() {
+            unsafe { libevdev_free(dev) };
+            return None;
+        }
         Some(Self {
             dev: NonNull::new(dev)?,
-            _file: file,
+            hardware, gamepad, capture_keys,
+            file,
+            more_events: false,
+            retry_grab: None,
             battery,
-            guide: Guide::default(),
+            guide: ButtonGesture::guide(),
+            share: ButtonGesture::share(),
             grabbed: false,
         })
     }
@@ -97,7 +132,8 @@ impl Pad {
     }
 
     fn handoff(&mut self, grab: bool) {
-        if self.grabbed == grab {
+        if !self.gamepad || self.grabbed == grab {
+            self.retry_grab = None;
             return;
         }
         // Let both sides see the release of buttons they owned. A hold can
@@ -105,6 +141,7 @@ impl Pad {
         let held = (BTN_SOUTH..=0x13e)
             .chain(DPAD)
             .any(|code| self.event_value(EV_KEY, code) != 0);
+        self.retry_grab = None;
         if held
             || [ABS_HAT0X, ABS_HAT0Y]
                 .iter()
@@ -115,40 +152,53 @@ impl Pad {
         // libevdev_grab_mode values LIBEVDEV_GRAB and LIBEVDEV_UNGRAB.
         if unsafe { libevdev_grab(self.dev.as_ptr(), if grab { 3 } else { 4 }) } == 0 {
             self.grabbed = grab;
+        } else {
+            // Another client may still hold an exclusive grab when Home opens.
+            self.retry_grab = Some(Instant::now() + Duration::from_millis(16));
         }
     }
 
-    fn poll(&mut self, mode: u8, mut send: impl FnMut(PadAction)) -> bool {
+    fn poll(&mut self, mode: u8, raw_share: bool, mut send: impl FnMut(PadAction)) -> bool {
+        if raw_share { self.share.cancel(); }
         let mut event = InputEvent::default();
+        self.more_events = true;
         // Bound work when reconnecting or when an analog device produces a burst.
         for _ in 0..256 {
             let result = unsafe { libevdev_next_event(self.dev.as_ptr(), 2, &mut event) };
             if result < 0 {
-                if !matches!(result, -11 | -4) {
-                    return false;
+                if result == -4 {
+                    continue;
                 }
-                break;
+                if result == -11 {
+                    self.more_events = false;
+                    break;
+                }
+                return false;
             }
             if result == 1 {
                 // Recover the internal state after SYN_DROPPED. The missed
                 // events aren't suitable for menu navigation or gestures.
-                self.guide = Guide::default();
+                self.guide.cancel();
+                self.share.cancel();
                 while unsafe { libevdev_next_event(self.dev.as_ptr(), 1, &mut event) } == 1 {}
                 continue;
             }
-            let now = Instant::now();
             match (
                 c_uint::from(event.kind),
                 c_uint::from(event.code),
                 event.value,
             ) {
-                (EV_KEY, BTN_MODE, 0 | 1) => {
-                    if let Some(action) = self.guide.button(event.value == 1, now) {
+                (EV_KEY, BTN_MODE, 0 | 1) if self.gamepad => {
+                    if let Some(action) = self.guide.button(event.value == 1, Instant::now()) {
                         send(action);
                     }
                 }
-                (EV_KEY, 0x13a, 0) if self.identity().0 == 0x054c => {
-                    send(PadAction::Create);
+                (EV_KEY, code, value) if self.capture_keys.contains(&code) => {
+                    if !raw_share && matches!(value, 0 | 1) {
+                        if let Some(action) = self.share.button(value == 1, Instant::now()) {
+                            send(action);
+                        }
+                    }
                 }
                 (EV_KEY, code, value @ (1 | 2))
                     if self.grabbed && (mode == RED || (mode == MENU && value == 1)) =>
@@ -173,7 +223,8 @@ impl Pad {
                 _ => (),
             }
         }
-        if let Some(action) = self.guide.tick(Instant::now()) {
+        let now = Instant::now();
+        for action in [self.guide.tick(now), self.share.tick(now)].into_iter().flatten() {
             send(action);
         }
         self.handoff(matches!(mode, MENU | RED));
@@ -242,47 +293,62 @@ fn battery_path(device: &udev::Device) -> Option<PathBuf> {
         })
 }
 
+fn hardware(device: &udev::Device) -> Option<udev::Device> {
+    device.parent_with_subsystem_devtype("usb", "usb_device").ok().flatten()
+        .or_else(|| device.parent_with_subsystem("hid").ok().flatten())
+}
+
 fn scan(pads: &mut HashMap<PathBuf, Pad>, seat: &str) {
-    let Ok(mut devices) = udev::Enumerator::new() else {
-        return;
-    };
-    if devices.match_subsystem("input").is_err() {
-        return;
-    }
-    let Ok(devices) = devices.scan_devices() else {
-        return;
-    };
-    for device in devices {
-        let Some(path) = device.devnode() else {
-            continue;
-        };
-        if !path
-            .file_name()
-            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"event"))
-            || device
-                .property_value("ID_INPUT_JOYSTICK")
-                .and_then(|s| s.to_str())
-                != Some("1")
-            || device
-                .property_value("ID_SEAT")
-                .and_then(|s| s.to_str())
-                .unwrap_or("seat0")
-                != seat
-            || device.syspath().starts_with("/sys/devices/virtual/input")
-            || pads.contains_key(path)
-        {
+    let Ok(mut devices) = udev::Enumerator::new() else { return };
+    if devices.match_subsystem("input").is_err() { return }
+    let Ok(devices) = devices.scan_devices() else { return };
+    let candidates: Vec<_> = devices.filter(|device| {
+        device.sysname().as_encoded_bytes().starts_with(b"event")
+            && !device.syspath().starts_with("/sys/devices/virtual/input")
+            && device.property_value("ID_SEAT").and_then(|s| s.to_str()).unwrap_or("seat0") == seat
+    }).collect();
+    let primary = |device: &udev::Device| device.property_value("ID_INPUT_JOYSTICK").is_some_and(|v| v == "1");
+    let roots: Vec<_> = candidates.iter().filter(|d| primary(d))
+        .filter_map(hardware).map(|d| d.syspath().to_owned()).collect();
+    for device in candidates {
+        let Some(path) = device.devnode() else { continue };
+        if pads.contains_key(path) { continue }
+        let is_pad = primary(&device);
+        let parent = hardware(&device);
+        let physical = parent.as_ref().map_or(device.syspath(), |d| d.syspath());
+        // Companion keys must belong to this seat's physical controller.
+        if !is_pad && !parent.as_ref().is_some_and(cyclone::receiver) && !roots.iter().any(|p| p == physical) {
             continue;
         }
-        if let Some(pad) = Pad::open(path, battery_path(&device)) {
-            // Exclude companion keys and pedals that can't navigate the menu.
-            if unsafe { libevdev_has_event_code(pad.dev.as_ptr(), EV_KEY, BTN_SOUTH) } != 0 {
-                pads.insert(path.to_path_buf(), pad);
-            }
+        let playstation = device.parent_with_subsystem("hid").ok().flatten()
+            .is_some_and(|hid| hid.driver().is_some_and(|v| v == "playstation"));
+        if let Some(pad) = Pad::open(path, physical.to_owned(), battery_path(&device), is_pad, playstation) {
+            pads.insert(path.to_owned(), pad);
         }
     }
 }
 
+// Wake when a pad is readable, ownership changes, or a Guide/housekeeping
+// deadline expires. This also works with no connected controllers.
+fn wait_for_input<'a>(
+    files: impl ExactSizeIterator<Item = &'a File>,
+    wake: &OwnedFd,
+    deadline: Option<Instant>,
+) {
+    let mut fds = Vec::with_capacity(1 + files.len());
+    fds.push(PollFd::new(wake, PollFlags::IN));
+    fds.extend(files.map(|file| PollFd::new(file, PollFlags::IN)));
+    let timeout = deadline.map(|at| {
+        Timespec::try_from(at.saturating_duration_since(Instant::now())).unwrap()
+    });
+    if poll(&mut fds, timeout.as_ref()).is_ok() && fds[0].revents().contains(PollFlags::IN) {
+        let mut value = [0u8; 8];
+        let _ = retry_on_intr(|| read(wake, &mut value[..]));
+    }
+}
+
 pub(super) struct Ownership {
+    wake: Arc<OwnedFd>,
     mode: Arc<AtomicU8>,
     devices: Arc<Mutex<super::Devices>>,
 }
@@ -298,22 +364,36 @@ impl Ownership {
         } else {
             GAME
         };
-        self.mode.store(mode, Ordering::Release);
+        self.set_mode(mode);
     }
 
-    pub(super) fn devices(&self) -> super::Devices {
-        self.devices.lock().unwrap().clone()
+    fn set_mode(&self, mode: u8) {
+        if self.mode.swap(mode, Ordering::AcqRel) != mode {
+            // A full eventfd is already readable and will wake the worker.
+            let _ = retry_on_intr(|| write(&*self.wake, &1_u64.to_ne_bytes()));
+        }
+    }
+
+    pub(super) fn update_devices(&self, previous: &mut super::Devices) -> bool {
+        let current = self.devices.lock().unwrap();
+        if *previous == *current {
+            return false;
+        }
+        previous.clone_from(&current);
+        true
     }
 }
 
 impl Drop for Ownership {
     fn drop(&mut self) {
-        self.mode.store(u8::MAX, Ordering::Release);
+        self.set_mode(u8::MAX);
     }
 }
 
 pub(super) fn install<B: Backend + 'static>(state: &AnvilState<B>) -> Option<Ownership> {
     let mode = Arc::new(AtomicU8::new(INACTIVE));
+    let wake = Arc::new(eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).ok()?);
+    let worker_wake = wake.clone();
     let worker = mode.clone();
     let devices = Arc::new(Mutex::new(super::Devices::default()));
     let inventory = devices.clone();
@@ -331,6 +411,7 @@ pub(super) fn install<B: Backend + 'static>(state: &AnvilState<B>) -> Option<Own
     }
     thread::spawn(move || {
         let mut pads = HashMap::new();
+        let mut receivers = cyclone::Receivers::default();
         let mut next_scan = Instant::now();
         let mut next_report = next_scan;
         let mut status = None;
@@ -342,44 +423,88 @@ pub(super) fn install<B: Backend + 'static>(state: &AnvilState<B>) -> Option<Own
             }
             if mode == INACTIVE {
                 pads.clear();
+                receivers = cyclone::Receivers::default();
                 if status.take().is_some() {
                     *inventory.lock().unwrap() = super::Devices::default();
                 }
                 next_scan = now;
                 next_report = now;
-                thread::sleep(Duration::from_millis(80));
+                wait_for_input(std::iter::empty(), &worker_wake, None);
                 continue;
             }
-            if now >= next_scan {
+            let scan_due = now >= next_scan;
+            if scan_due {
+                receivers.scan(&seat, now);
                 scan(&mut pads, &seat);
                 next_scan = now + Duration::from_secs(2);
             }
+            let raw_changed = receivers.poll(now, |action| { let _ = send.send(action); });
             pads.retain(|_, pad| {
-                pad.poll(mode, |action| {
+                pad.poll(mode, receivers.owns(&pad.hardware), |action| {
                     let _ = send.send(action);
                 })
             });
-            if now >= next_report || status.is_none_or(|(count, _)| count != pads.len()) {
+            if scan_due || raw_changed || now >= next_report || status != Some(pads.len()) {
                 let update = (
-                    pads.len(),
-                    pads.iter()
+                    pads.values().filter(|pad| pad.gamepad).count(),
+                    pads.iter().filter(|(_, pad)| pad.gamepad)
                         .min_by_key(|(path, _)| *path)
                         .and_then(|(_, pad)| pad.battery()),
                 );
                 *inventory.lock().unwrap() = super::Devices {
+                    raw_nodes: {
+                        let mut paths: Vec<_> = receivers.active_nodes().cloned().collect();
+                        paths.sort_unstable();
+                        paths
+                    },
                     count: update.0,
                     battery: update.1,
+                    capture_keys: pads.iter().filter(|(_, pad)| !pad.capture_keys.is_empty())
+                        .filter_map(|(path, pad)| Some((path.file_name()?.to_str()?.to_owned(), pad.capture_keys.clone())))
+                        .collect(),
                     ids: {
-                        let mut ids: Vec<_> = pads.values().map(Pad::identity).collect();
+                        let mut ids: Vec<_> = pads.values().filter(|pad| pad.gamepad).map(Pad::identity).collect();
                         ids.sort_unstable();
                         ids
                     },
                 };
-                status = Some(update);
+                status = Some(pads.len());
                 next_report = now + Duration::from_secs(5);
             }
-            thread::sleep(Duration::from_millis(if pads.is_empty() { 150 } else { 5 }));
+            if pads.values().all(|pad| !pad.more_events) {
+                let deadline = pads.values()
+                    .flat_map(|pad| [pad.guide.deadline(), pad.share.deadline(), pad.retry_grab])
+                    .flatten()
+                    .chain(receivers.deadline())
+                    .fold(next_report.min(next_scan), Instant::min);
+                wait_for_input(pads.values().map(|pad| &pad.file), &worker_wake, Some(deadline));
+            }
         }
     });
-    Some(Ownership { mode, devices })
+    Some(Ownership { wake, mode, devices })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::reexports::rustix::pipe::pipe;
+
+    #[test]
+    fn controller_wait_wakes_for_input_and_ownership() {
+        let wake = eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).unwrap();
+        let (input, sender) = pipe().unwrap();
+        let input = File::from(input);
+        write(&sender, &[1]).unwrap();
+        let limit = Instant::now() + Duration::from_secs(2);
+        wait_for_input(std::iter::once(&input), &wake, Some(limit));
+        assert!(Instant::now() < limit);
+        // Waiting for input leaves the event in the pad for libevdev to read.
+        let mut byte = [0; 1];
+        assert_eq!(read(&input, &mut byte[..]).unwrap(), 1);
+        write(&wake, &1u64.to_ne_bytes()).unwrap();
+        wait_for_input(std::iter::empty(), &wake, Some(limit));
+        assert!(Instant::now() < limit);
+        let mut value = [0; 8];
+        assert_eq!(read(&wake, &mut value[..]), Err(smithay::reexports::rustix::io::Errno::AGAIN));
+    }
 }

@@ -93,7 +93,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             self.fullscreen_window(&window, None);
         }
         if let Some(surface) = xsurface.wl_surface() {
-            self.console_window_commit(&surface);
+            self.console_window_commit(window, &surface);
         }
     }
 
