@@ -2,6 +2,14 @@
 # Register a writable user checkout as a system-wide session choice.
 set -eu
 
+sudo() {
+    if [ -n "${PS5_WC_UPDATE_SOCKET:-}" ]; then
+        command sudo -A "$@"
+    else
+        command sudo "$@"
+    fi
+}
+
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 id=ps5-wc-beta
 if [ "${1:-}" = --session-id ]; then

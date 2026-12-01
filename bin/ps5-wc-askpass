@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Return an update password from the compositor to sudo over a private socket."""
+
+import os
+import socket
+import sys
+
+try:
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(180)
+        connection.connect(os.environ["PS5_WC_UPDATE_SOCKET"])
+        with connection.makefile("rb") as response:
+            if response.read(1) != b"+":
+                sys.exit(1)
+            password = response.readline(513)
+            if not password.endswith(b"\n") or b"\x00" in password:
+                sys.exit(1)
+            sys.stdout.buffer.write(password)
+except (OSError, KeyError):
+    sys.exit(1)

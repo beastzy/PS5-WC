@@ -83,7 +83,13 @@ def check(quiet, revision_only):
     return 0
 
 
+def progress(percent):
+    if os.environ.get("PS5_WC_UPDATE_SOCKET"):
+        print(f"PS5WC_PROGRESS {percent}", flush=True)
+
+
 def apply_update(expected):
+    progress(8)
     source = json.loads(SOURCE.read_text())
     head = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
     branch = head.stdout.strip()
@@ -97,16 +103,21 @@ def apply_update(expected):
         raise ValueError("Save or commit your local changes before updating.")
     if not expected or remote_tip(source) != expected:
         raise ValueError("The available update changed. Check for updates again.")
+    progress(22)
     git("fetch", "--no-tags", "--", source["url"], source["ref"])
     if git("rev-parse", "--verify", "FETCH_HEAD").stdout.strip() != expected:
         raise ValueError("The available update changed. Check for updates again.")
     if git("merge-base", "--is-ancestor", "HEAD", expected, check=False).returncode:
         raise ValueError("The branch has local commits or has diverged. Resolve it before updating.")
+    progress(35)
     subprocess.run(["git", "merge", "--ff-only", expected], cwd=ROOT, check=True)
     theme = Path("/etc/sddm.conf.d/zz-ps5-wc-beta.conf")
     own_theme = theme.is_file() and theme.read_text().splitlines()[:1] == [f"# Installed by {ROOT}"]
     option = "--sddm-theme" if own_theme else "--no-sddm-theme"
-    return subprocess.run([ROOT / "install.sh", option], cwd=ROOT).returncode
+    env = dict(os.environ)
+    if "PS5_WC_UPDATE_SOCKET" in env:
+        env["SUDO_ASKPASS"] = str(ROOT / "bin/ps5-wc-askpass")
+    return subprocess.run([ROOT / "install.sh", option], cwd=ROOT, env=env).returncode
 
 
 def answer(prompt):

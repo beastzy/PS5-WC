@@ -1,6 +1,20 @@
 #!/bin/sh
 set -eu
 
+sudo_path=$(command -v sudo || :)
+
+sudo() {
+    if [ -n "${PS5_WC_UPDATE_SOCKET:-}" ]; then
+        if [ "$1" = apt-get ]; then
+            command sudo -A env DEBIAN_FRONTEND=noninteractive "$@"
+        else
+            command sudo -A "$@"
+        fi
+    else
+        command sudo "$@"
+    fi
+}
+
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 theme=auto
 theme_only=false
@@ -65,6 +79,12 @@ fi
 if [ "$theme" = auto ]; then
     if command -v sddm >/dev/null 2>&1; then theme=yes; else theme=no; fi
 fi
+
+progress() {
+    if [ -n "${PS5_WC_UPDATE_SOCKET:-}" ]; then
+        printf 'PS5WC_PROGRESS %s\n' "$1"
+    fi
+}
 
 install_dependencies() {
     [ -r /etc/os-release ] || die 'Cannot detect your distribution. See README.md and use --skip-deps.'
@@ -152,8 +172,9 @@ rust_available() (
 
 if ! "$dry_run"; then
     [ -w "$root" ] || die 'Use a checkout that your login user can write to.'
-    command -v sudo >/dev/null 2>&1 || die 'Install sudo to set up the system session entry.'
+    [ -n "$sudo_path" ] || die 'Install sudo to set up the system session entry.'
 fi
+progress 42
 if ! "$skip_deps"; then install_dependencies; fi
 
 if [ "$theme" = yes ] && ! "$dry_run" && ! command -v sddm-greeter-qt6 >/dev/null 2>&1; then
@@ -190,6 +211,7 @@ fi
 
 set -- --locked --target-dir "$root/rust/target"
 if [ -n "$profile" ]; then set -- "$@" "$profile"; fi
+progress 65
 run "$root/build-rust" "$@"
 if ! "$dry_run"; then
     build=debug
@@ -206,6 +228,7 @@ if ! "$dry_run"; then
     mv -f -- "$selection" "$root/state/installed-profile"
     trap - 0
 fi
+progress 90
 run "$root/install-session" --session-id "$session_id"
 if [ "$theme" = yes ]; then
     run "$root/bin/ps5-wc-sddm-theme" install
@@ -229,6 +252,7 @@ if "$dry_run"; then
 else
     "$root/bin/ps5-wc-boot" uninstall
 fi
+progress 98
 run "$root/bin/ps5-wc-updates" configure
 
 if ! "$dry_run"; then

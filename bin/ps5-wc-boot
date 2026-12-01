@@ -64,7 +64,8 @@ def main():
         if args.dry_run:
             print("Would run:", *command)
         else:
-            subprocess.run(["sudo", *command], check=True)
+            sudo = ["sudo", "-A"] if os.environ.get("PS5_WC_UPDATE_SOCKET") else ["sudo"]
+            subprocess.run([*sudo, *command], check=True)
 
     if UNIT.is_file():
         run("systemctl", "disable", UNIT.name)

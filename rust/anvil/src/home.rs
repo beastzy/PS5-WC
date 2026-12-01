@@ -974,6 +974,9 @@ impl Home {
         } else {
             sym
         };
+        if let Some(action) = self.press_update_password(sym, true) {
+            return action;
+        }
         let was_search = self.overlay == Overlay::Search;
         let action = self.press(sym);
         if !was_search && self.overlay == Overlay::Search {

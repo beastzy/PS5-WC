@@ -1,4 +1,6 @@
-//! Check the installed channel outside the compositor event loop.
+//! Check and install updates outside the compositor event loop.
+mod installer;
+mod password;
 use std::{process::Command, thread, time::Duration};
 
 use cairo::Context;
@@ -56,7 +58,17 @@ pub(super) fn install<B: Backend + 'static>(state: &mut AnvilState<B>) {
 pub(super) enum Dialog {
     Checking(u64),
     Current,
-    Available { revision: String, install: bool },
+    Available {
+        revision: String,
+        install: bool,
+    },
+    Running {
+        progress: u8,
+        password: Option<password::Password>,
+    },
+    Installed {
+        reboot: bool,
+    },
     Failed(&'static str),
 }
 
@@ -114,15 +126,58 @@ pub(crate) fn check<B: Backend + 'static>(state: &mut AnvilState<B>) {
     });
 }
 
+pub(crate) fn apply<B: Backend + 'static>(state: &mut AnvilState<B>, revision: String) {
+    let (send, receive) = channel();
+    if state
+        .handle
+        .insert_source(receive, |event, _, state| {
+            let Event::Msg(message) = event else { return };
+            let Some(Dialog::Running { progress, password }) = &mut state.home.update_dialog else {
+                return;
+            };
+            match message {
+                installer::Event::Progress(value) => *progress = (*progress).max(value),
+                installer::Event::Password(connection, canceled) => {
+                    *password = Some(password::Password::new(connection, canceled));
+                }
+                installer::Event::Finished(true, _) => {
+                    state.home.update_dialog = Some(Dialog::Installed { reboot: false });
+                }
+                installer::Event::Finished(false, true) => {
+                    state.home.update_dialog = Some(Dialog::Failed("Update canceled."));
+                }
+                installer::Event::Finished(false, false) => {
+                    state.home.update_dialog = Some(Dialog::Failed("Update failed. See state/update.log."));
+                }
+            }
+            state.home.changed();
+        })
+        .is_err()
+    {
+        state.home.update_dialog = Some(Dialog::Failed("Could not start the updater."));
+        state.home.changed();
+        return;
+    }
+    installer::run(state.home.root.clone(), revision, send);
+}
+
 fn buttons(layout: Layout, dialog: &Dialog) -> Vec<(Rect, &'static str)> {
     let center = DESIGN_WIDTH / 2.0;
     let y = layout.height / 2.0 + layout.y(52.);
     let w = 252.;
     let h = layout.y(80.);
-    if matches!(dialog, Dialog::Available { .. }) {
+    if matches!(dialog, Dialog::Running { .. }) {
+        return Vec::new();
+    }
+    let pair = match dialog {
+        Dialog::Available { .. } => Some(("Cancel", "Update")),
+        Dialog::Installed { .. } => Some(("No", "Reboot")),
+        _ => None,
+    };
+    if let Some((left, right)) = pair {
         vec![
-            (Rect(center - w - 12., y, w, h), "Cancel"),
-            (Rect(center + 12., y, w, h), "Update"),
+            (Rect(center - w - 12., y, w, h), left),
+            (Rect(center + 12., y, w, h), right),
         ]
     } else {
         let label = if matches!(dialog, Dialog::Checking(_)) {
@@ -139,15 +194,63 @@ impl Home {
         self.page == Page::Settings && self.overlay == Overlay::None && self.update_dialog.is_some()
     }
 
+    pub(super) fn press_update_password(&mut self, sym: Keysym, controller: bool) -> Option<HomeAction> {
+        if !self.update_dialog_visible() {
+            return None;
+        }
+        let Some(Dialog::Running {
+            password: Some(password),
+            ..
+        }) = &mut self.update_dialog
+        else {
+            return None;
+        };
+        let action = password.press(
+            sym,
+            controller,
+            Layout {
+                height: self.view_height,
+            },
+        );
+        self.password_action(action);
+        Some(HomeAction::None)
+    }
+
+    fn password_action(&mut self, action: password::Action) {
+        if let Some(Dialog::Running { password, .. }) = &mut self.update_dialog {
+            match action {
+                password::Action::Cancel | password::Action::Unlock => {
+                    if let Some(prompt) = password.take() {
+                        prompt.finish(matches!(action, password::Action::Cancel));
+                    }
+                }
+                password::Action::Edit => {}
+                password::Action::Ignore => return,
+            }
+            self.changed();
+        }
+    }
+
     pub(super) fn press_update(&mut self, sym: Keysym) -> HomeAction {
+        if let Some(action) = self.press_update_password(sym, false) {
+            return action;
+        }
+        if matches!(self.update_dialog, Some(Dialog::Running { .. })) {
+            return HomeAction::None;
+        }
         match sym {
             Keysym::Escape => self.dismiss_update(false),
             Keysym::Return | Keysym::KP_Enter | Keysym::space => {
-                let install = matches!(self.update_dialog, Some(Dialog::Available { install: true, .. }));
-                self.dismiss_update(install)
+                let confirmed = matches!(
+                    self.update_dialog,
+                    Some(Dialog::Available { install: true, .. } | Dialog::Installed { reboot: true })
+                );
+                self.dismiss_update(confirmed)
             }
             Keysym::Left | Keysym::Right => {
-                if let Some(Dialog::Available { install, .. }) = &mut self.update_dialog {
+                if let Some(Dialog::Available { install, .. } | Dialog::Installed { reboot: install }) =
+                    &mut self.update_dialog
+                {
                     *install = sym == Keysym::Right;
                     self.changed();
                 }
@@ -158,28 +261,44 @@ impl Home {
     }
 
     pub(super) fn click_update(&mut self, x: f64, y: f64) -> HomeAction {
-        let Some(dialog) = &self.update_dialog else {
-            return HomeAction::None;
-        };
         let layout = Layout {
             height: self.view_height,
         };
+        let (x, y) = (x * DESIGN_WIDTH, y * layout.height);
+        if let Some(Dialog::Running {
+            password: Some(password),
+            ..
+        }) = &mut self.update_dialog
+        {
+            let action = password.click(layout, x, y);
+            self.password_action(action);
+            return HomeAction::None;
+        }
+        let Some(dialog) = &self.update_dialog else {
+            return HomeAction::None;
+        };
         let selected = buttons(layout, dialog)
             .iter()
-            .position(|(rect, _)| rect.contains(x * DESIGN_WIDTH, y * layout.height));
+            .position(|(rect, _)| rect.contains(x, y));
         match selected {
             Some(index) => self.dismiss_update(index == 1),
             None => HomeAction::None,
         }
     }
 
-    fn dismiss_update(&mut self, install: bool) -> HomeAction {
+    fn dismiss_update(&mut self, confirm: bool) -> HomeAction {
         let dialog = self.update_dialog.take();
         self.changed();
-        if let Some(Dialog::Available { revision, .. }) = dialog.filter(|_| install) {
-            HomeAction::InstallUpdate(revision)
-        } else {
-            HomeAction::None
+        match dialog.filter(|_| confirm) {
+            Some(Dialog::Available { revision, .. }) => {
+                self.update_dialog = Some(Dialog::Running {
+                    progress: 0,
+                    password: None,
+                });
+                HomeAction::InstallUpdate(revision)
+            }
+            Some(Dialog::Installed { .. }) => HomeAction::run("systemctl", &["reboot"]),
+            _ => HomeAction::None,
         }
     }
 
@@ -193,10 +312,28 @@ impl Home {
             Dialog::Checking(_) => ("Checking for updates…", None),
             Dialog::Current => ("Your system is up to date", None),
             Dialog::Available { .. } => ("Update available", Some("Do you want to install the update?")),
+            Dialog::Running { progress, .. } => {
+                let status = match progress {
+                    0..=21 => "Checking the installed branch",
+                    22..=41 => "Downloading the update",
+                    42..=64 => "Installing dependencies",
+                    65..=89 => "Building PS5-WC",
+                    _ => "Finishing installation",
+                };
+                ("Updating", Some(status))
+            }
+            Dialog::Installed { .. } => ("Update installed", Some("Reboot now?")),
             Dialog::Failed(message) => (*message, None),
         };
         cr.set_source_rgba(0., 0., 0., 0.58);
         cr.paint()?;
+        if let Dialog::Running {
+            password: Some(password),
+            ..
+        } = dialog
+        {
+            return password.paint(cr, layout);
+        }
         rounded(
             cr,
             center - 575.,
@@ -230,7 +367,24 @@ impl Home {
                 Align::Center,
             );
         }
-        let selection = usize::from(matches!(dialog, Dialog::Available { install: true, .. }));
+        if let Dialog::Running { progress, .. } = dialog {
+            let width = 860.;
+            let height = layout.y(20.);
+            let x = center - width / 2.;
+            let y = mid + layout.y(78.);
+            rounded(cr, x, y, width, height, height / 2.);
+            cr.set_source_rgb(0.29, 0.32, 0.38);
+            cr.fill()?;
+            if *progress > 0 {
+                rounded(cr, x, y, width * f64::from(*progress) / 100., height, height / 2.);
+                cr.set_source_rgb(0.94, 0.96, 1.0);
+                cr.fill()?;
+            }
+        }
+        let selection = usize::from(matches!(
+            dialog,
+            Dialog::Available { install: true, .. } | Dialog::Installed { reboot: true }
+        ));
         for (index, (Rect(x, y, w, h), caption)) in buttons(layout, dialog).into_iter().enumerate() {
             rounded(cr, x, y, w, h, h / 2.);
             let (fill, ink) = if index == selection {

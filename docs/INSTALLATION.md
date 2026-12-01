@@ -82,12 +82,14 @@ checkout installed it.
 The installer records the upstream repository, branch and installed commit. In a native PS5-WC session the first check runs after 30 seconds, then every six hours. An available update appears in **Control Center → Notifications**. Offline checks retry after 15 minutes. You can also run `./bin/ps5-wc-updates check` from the checkout. Detached-commit installations have no branch to follow.
 
 To check immediately from the desktop, open **Settings → System → Updates**.
-If an update is available, choose **Update** to run the installer in a
-terminal. It may ask for your sudo password. The updater uses the recorded
-upstream branch and requires a clean checkout that can fast-forward.
-After installation, choose whether to reboot. Choosing No closes the
-update terminal and returns to the PS5-WC dashboard. The next sign-in
-loads the new build.
+If an update is available, choose **Update** to watch installation progress
+in Settings. When administrator authentication is needed, type your password
+or use the outlined on-screen keyboard. Use the D-pad or arrow keys to move,
+Cross/A or Enter to select a key, and **Unlock** to submit. The updater uses
+the recorded upstream branch and requires a checkout that can fast-forward.
+After installation, choose whether to reboot. Choosing **No** closes the
+dialog. The next sign-in loads the new build. Failed updates leave a log in
+`state/update.log`.
 
 From the installed branch, run `git pull --ff-only` and then `./install.sh --skip-deps`. Run the installer
 without that option when the update requires new packages.

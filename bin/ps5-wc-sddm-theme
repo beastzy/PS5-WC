@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install the beta greeter into SDDM's system-readable theme directory."""
 import argparse
+import os
 import configparser
 from pathlib import Path
 import subprocess
@@ -38,7 +39,8 @@ def main():
         if args.dry_run:
             print("Would run:", *command)
         else:
-            subprocess.run(["sudo", *command], check=True)
+            sudo = ["sudo", "-A"] if os.environ.get("PS5_WC_UPDATE_SOCKET") else ["sudo"]
+            subprocess.run([*sudo, *command], check=True)
 
     install = args.action == "install"
     if dropin.is_symlink() or (dropin.exists() and dropin.read_text() != settings):
