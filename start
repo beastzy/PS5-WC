@@ -3,8 +3,18 @@ set -eu
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 project=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
-compositor="$project/rust/target/debug/ps5-wc"
-if [ -x "$project/rust/target/release/ps5-wc" ]; then compositor="$project/rust/target/release/ps5-wc"; fi
+profile=
+if [ -r "$project/state/installed-profile" ]; then
+    IFS= read -r profile < "$project/state/installed-profile" || :
+fi
+case "$profile" in
+    debug|release) ;;
+    *)
+        profile=debug
+        if [ -x "$project/rust/target/release/ps5-wc" ]; then profile=release; fi
+        ;;
+esac
+compositor="$project/rust/target/$profile/ps5-wc"
 export CONSOLE_DE_WAYLAND_ROOT="$project" PATH="$project/bin:$PATH"
 export XDG_DATA_DIRS="${XDG_DATA_DIRS:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share}"
 
@@ -12,9 +22,9 @@ mode=${1:---nested}
 if [ "$#" -gt 0 ]; then shift; fi
 case "$mode" in
     --help|-h)
-        printf '%s\n' 'Usage: start [--nested | --tty | --session-picker | --render-home PATH [welcome|games|apps|settings|control|hub|collections|gallery|welcome-hub|displays] | --version]'
+        printf '%s\n' 'Usage: start [--nested | --tty | --session-picker | --render-home PATH [welcome|games|apps|settings|control|hub|collections|gallery|welcome-hub|displays] | --version | --build-revision]'
         exit 0 ;;
-    --render-home|--version)
+    --render-home|--version|--build-revision)
         [ -x "$compositor" ] || die 'Build PS5-WC first with ./build-rust --locked.'
         exec "$compositor" "$mode" "$@"
         ;;

@@ -11,6 +11,9 @@ session file. It uses an existing Rust 1.88+ toolchain or installs stable
 Rust inside the checkout, then compiles a release build with the checked-in
 Cargo lockfile. Keep the checkout at its installed path because the session
 entry launches it there and settings, logs, and captures are stored there.
+The installer verifies that the compiled compositor matches the checked-out
+commit before registering it. `./start --version` shows the revision of the
+binary the login screen will run.
 
 ## Distributions
 

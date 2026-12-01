@@ -58,7 +58,7 @@ if "$dry_run"; then
     fi
 else
     "$root/bin/ps5-wc-sddm-theme" uninstall
-    rm -f -- "$root/state/update-source.json" "$root/state/installed-cyclone-rule"
+    rm -f -- "$root/state/update-source.json" "$root/state/installed-cyclone-rule" "$root/state/installed-profile"
 fi
 
 for build in debug release; do

@@ -184,6 +184,21 @@ fi
 set -- --locked --target-dir "$root/rust/target"
 if [ -n "$profile" ]; then set -- "$@" "$profile"; fi
 run "$root/build-rust" "$@"
+if ! "$dry_run"; then
+    build=debug
+    if [ -n "$profile" ]; then build=release; fi
+    binary="$root/rust/target/$build/ps5-wc"
+    [ -x "$binary" ] || die "Build did not produce $binary."
+    revision=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || printf 'unknown')
+    installed=$("$binary" --build-revision) || die 'Could not run the newly built compositor.'
+    [ "$installed" = "$revision" ] || die "Built revision $installed does not match checkout $revision."
+    mkdir -p "$root/state"
+    selection=$(mktemp "$root/state/.installed-profile.XXXXXX")
+    trap 'rm -f -- "$selection"' 0
+    printf '%s\n' "$build" > "$selection"
+    mv -f -- "$selection" "$root/state/installed-profile"
+    trap - 0
+fi
 run "$root/install-session" --session-id "$session_id"
 if [ "$theme" = yes ]; then
     run "$root/bin/ps5-wc-sddm-theme" install

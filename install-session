@@ -46,6 +46,12 @@ fi
 [ "$#" -eq 0 ] || { printf 'Usage: %s [--session-id ID] [--print]\n' "$0" >&2; exit 2; }
 
 "$root/start" --version
+if revision=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null); then
+    installed=$("$root/start" --build-revision 2>/dev/null) || installed=unknown
+    if [ "$installed" != "$revision" ]; then
+        printf 'The installed build differs from this checkout. Run ./install.sh --skip-deps to rebuild.\n' >&2
+    fi
+fi
 desktop=$(mktemp -d)
 trap 'rm -f -- "$desktop/$id.desktop"; rmdir -- "$desktop"' 0
 entry > "$desktop/$id.desktop"
