@@ -1,0 +1,101 @@
+Window.SetBackgroundTopColor(0.05, 0.05, 0.08);
+Window.SetBackgroundBottomColor(0.09, 0.09, 0.11);
+
+gradient = Image("gradient.png");
+backdrop = Sprite();
+backdrop.SetZ(-10);
+welcomeImage = Image.Text("Welcome", 1, 1, 1, 1, "Sans Bold 58");
+welcome = Sprite();
+welcome.SetOpacity(0);
+prompt = Sprite();
+prompt.SetZ(10);
+message = Sprite();
+message.SetZ(9);
+
+width = 0;
+height = 0;
+frame = -1;
+promptActive = 0;
+particleCount = 48;
+particleImage = Image("particle.png");
+for (i = 0; i < particleCount; i++) {
+    particles[i].sprite = Sprite(particleImage);
+    particles[i].sprite.SetOpacity(0);
+    particles[i].x = i * 37 / 97.0 - Math.Int(i * 37 / 97.0);
+    particles[i].y = i * 53 / 101.0 - Math.Int(i * 53 / 101.0);
+    particles[i].phase = i * 1.57;
+}
+
+fun refresh() {
+    if (width != Window.GetWidth() || height != Window.GetHeight()) {
+        global.width = Window.GetWidth();
+        global.height = Window.GetHeight();
+        backdrop.SetImage(gradient.Scale(width, height));
+        backdrop.SetPosition(Window.GetX(), Window.GetY(), -10);
+        scaled = welcomeImage.Scale(width * 0.15, width * 0.15 * welcomeImage.GetHeight() / welcomeImage.GetWidth());
+        welcome.SetImage(scaled);
+        welcome.SetPosition(Window.GetX() + (width - scaled.GetWidth()) / 2,
+                            Window.GetY() + (height - scaled.GetHeight()) / 2, 1);
+    }
+
+    if (frame < 0 || promptActive) {
+        welcome.SetOpacity(0);
+        return;
+    }
+
+    opacity = 1;
+    if (frame < 37) opacity = frame / 37.0;
+    if (frame > 268) opacity = (300 - frame) / 32.0;
+    welcome.SetOpacity(opacity);
+    for (i = 0; i < particleCount; i++) {
+        particle = particles[i];
+        x = Window.GetX() + width * particle.x;
+        y = Window.GetY() + height * particle.y - frame * (0.08 + particle.y * 0.06);
+        glow = 0.28 + 0.22 * Math.Sin(frame / 33.0 + particle.phase);
+        particle.sprite.SetPosition(x, y, 0);
+        particle.sprite.SetOpacity(opacity * glow);
+    }
+    if (frame < 300) global.frame++;
+}
+
+fun update_status(status) {
+    if (status == "ps5-wc-startup") global.frame = 0;
+}
+
+fun show_prompt(text, entry) {
+    global.promptActive = 1;
+    lettering = Image.Text(text + "  " + entry, 1, 1, 1);
+    prompt.SetImage(lettering);
+    prompt.SetPosition(Window.GetX() + (Window.GetWidth() - lettering.GetWidth()) / 2,
+                       Window.GetY() + Window.GetHeight() * 0.48, 10);
+    prompt.SetOpacity(1);
+}
+
+fun password(text, count) {
+    masked = "";
+    for (i = 0; i < count; i++) masked += "*";
+    show_prompt(text, masked);
+}
+
+fun normal() {
+    global.promptActive = 0;
+    prompt.SetOpacity(0);
+}
+
+fun display_message(text) {
+    message.SetImage(Image.Text(text, 1, 1, 1));
+    message.SetPosition(Window.GetX() + 24, Window.GetY() + Window.GetHeight() * 0.87, 9);
+    message.SetOpacity(1);
+}
+
+fun hide_message(text) {
+    message.SetOpacity(0);
+}
+
+Plymouth.SetRefreshFunction(refresh);
+Plymouth.SetUpdateStatusFunction(update_status);
+Plymouth.SetDisplayPasswordFunction(password);
+Plymouth.SetDisplayQuestionFunction(show_prompt);
+Plymouth.SetDisplayNormalFunction(normal);
+Plymouth.SetDisplayMessageFunction(display_message);
+Plymouth.SetHideMessageFunction(hide_message);

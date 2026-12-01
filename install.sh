@@ -4,6 +4,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 theme=auto
 theme_only=false
+boot_intro=false
 skip_deps=false
 dry_run=false
 profile=--release
@@ -16,6 +17,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --sddm-theme) theme=yes ;;
         --sddm-theme-only) theme_only=true ;;
+        --boot-intro) boot_intro=true ;;
         --no-sddm-theme) theme=no ;;
         --skip-deps) skip_deps=true ;;
         --debug) profile= ;;
@@ -26,7 +28,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --help|-h)
-            printf '%s\n' 'Usage: ./install.sh [--skip-deps] [--debug] [--dry-run] [--session-id ID] [--sddm-theme | --no-sddm-theme | --sddm-theme-only]'
+            printf '%s\n' 'Usage: ./install.sh [--skip-deps] [--debug] [--dry-run] [--session-id ID] [--boot-intro] [--sddm-theme | --no-sddm-theme | --sddm-theme-only]'
             exit 0
             ;;
         *) die "Unknown option: $1" ;;
@@ -57,6 +59,7 @@ run() {
 
 if "$theme_only"; then
     [ "$theme" != no ] || die 'Choose either --sddm-theme-only or --no-sddm-theme.'
+    [ "$boot_intro" = false ] || die 'Use --boot-intro when installing the compositor.'
     theme=yes
 fi
 
@@ -75,6 +78,7 @@ install_dependencies() {
             arch|cachyos|manjaro|endeavouros)
                 set --
                 if [ "$theme" = yes ]; then set -- sddm qt6-declarative qt6-svg; fi
+                if "$boot_intro"; then set -- "$@" plymouth alsa-utils; fi
                 if "$theme_only"; then
                     run sudo pacman -S --needed --noconfirm base-devel python sdl3 "$@"
                     return
@@ -96,6 +100,7 @@ install_dependencies() {
                         qml6-module-qtquick-controls qml6-module-qtquick-templates \
                         qml6-module-qtquick-window qml6-module-qtqml-workerscript libqt6svg6
                 fi
+                if "$boot_intro"; then set -- "$@" plymouth plymouth-themes alsa-utils; fi
                 run sudo apt-get update
                 if "$theme_only"; then
                     run sudo apt-get install -y build-essential pkg-config python3 libsdl3-dev "$@" ||
@@ -114,6 +119,7 @@ install_dependencies() {
             fedora|nobara)
                 set --
                 if [ "$theme" = yes ]; then set -- sddm gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg; fi
+                if "$boot_intro"; then set -- "$@" plymouth plymouth-plugin-script plymouth-scripts alsa-utils; fi
                 if "$theme_only"; then
                     run sudo dnf install -y pkgconf-pkg-config python3 SDL3-devel "$@"
                     return
@@ -218,6 +224,9 @@ if ! cmp -s "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"; then
 fi
 
 run "$root/bin/ps5-wc-updates" configure
+if "$boot_intro"; then
+    run "$root/bin/ps5-wc-boot" install
+fi
 
 if ! "$dry_run"; then
     printf '\nSign out and select PS5-WC Beta in your session picker.\n'

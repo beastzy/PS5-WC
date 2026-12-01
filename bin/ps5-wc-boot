@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Install or remove the optional PS5-WC Plymouth animation and boot sound."""
+
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+THEME = Path("/usr/share/plymouth/themes/ps5-wc")
+MANIFEST = THEME / ".ps5-wc-boot"
+UNIT = Path("/etc/systemd/system/ps5-wc-boot-intro.service")
+PLAYER = Path("/usr/local/libexec/ps5-wc-boot-intro")
+
+
+def initramfs_command():
+    if Path("/etc/initramfs-tools/initramfs.conf").exists() and shutil.which("update-initramfs"):
+        return ("update-initramfs", "-u", "-k", "all")
+    if Path("/etc/mkinitcpio.conf").exists() and shutil.which("mkinitcpio"):
+        return ("mkinitcpio", "-P")
+    if shutil.which("dracut"):
+        return ("dracut", "--regenerate-all", "--force")
+    raise ValueError("No supported initramfs tool found (initramfs-tools, mkinitcpio, or dracut).")
+
+
+def default_theme():
+    return subprocess.check_output(["plymouth-set-default-theme"], text=True).strip()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("install", "uninstall"))
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+
+    def run(*command):
+        if args.dry_run:
+            print("Would run:", *command)
+        else:
+            subprocess.run(["sudo", *command], check=True)
+
+    record = json.loads(MANIFEST.read_text()) if MANIFEST.is_file() and not MANIFEST.is_symlink() else None
+    owned = record and record["checkout"] == str(ROOT)
+    if args.action == "uninstall":
+        if not owned:
+            return
+        if default_theme() == "ps5-wc":
+            run("plymouth-set-default-theme", record["previous_theme"])
+            run(*initramfs_command())
+        run("systemctl", "disable", UNIT.name)
+        run("rm", "-f", "--", UNIT, PLAYER, MANIFEST, *(
+            THEME / name for name in ("ps5-wc.plymouth", "ps5-wc.script", "particle.png", "gradient.png", "welcome.wav")
+        ))
+        run("rmdir", "--ignore-fail-on-non-empty", "--", THEME)
+        run("systemctl", "daemon-reload")
+        return
+
+    if THEME.is_symlink() or ((THEME.exists() or UNIT.exists() or PLAYER.exists()) and not owned):
+        raise ValueError("Another installation already owns the PS5-WC boot theme.")
+    if not args.dry_run:
+        for tool in ("plymouth", "plymouth-set-default-theme", "aplay", "ffmpeg", "systemctl"):
+            if not shutil.which(tool):
+                raise ValueError(f"Install {tool} before setting up the boot intro.")
+        if not Path("/run/systemd/system").is_dir():
+            raise ValueError("The PS5-WC boot service requires a running systemd system.")
+        plugins = Path(subprocess.check_output(["plymouth", "--get-splash-plugin-path"], text=True).strip())
+        if not (plugins / "script.so").is_file():
+            raise ValueError("Install the Plymouth script theme plugin (plymouth-themes on Debian).")
+
+    rebuild = initramfs_command() if not args.dry_run else ("<rebuild-initramfs>",)
+    previous = (record["previous_theme"] if owned else
+                "<current-theme>" if args.dry_run else default_theme())
+    with tempfile.TemporaryDirectory() as directory:
+        stage = Path(directory)
+        audio = stage / "welcome.wav"
+        command = ("ffmpeg", "-v", "error", "-i", ROOT / "assets/sfx/PS5_Home_Menu.mp3",
+                   "-t", "5.8", "-af", "afade=t=out:st=5.2:d=0.6", "-ar", "48000",
+                   "-ac", "2", "-c:a", "pcm_s16le", audio)
+        if args.dry_run:
+            print("Would run:", *command)
+        else:
+            subprocess.run(command, check=True)
+        manifest = stage / "manifest"
+        manifest.write_text(json.dumps({"checkout": str(ROOT), "previous_theme": previous}))
+        run("install", "-Dm644", "--", manifest, MANIFEST)
+        for name in ("ps5-wc.plymouth", "ps5-wc.script", "particle.png"):
+            run("install", "-Dm644", "--", ROOT / "boot" / name, THEME / name)
+        run("install", "-Dm644", "--", ROOT / "assets/ui/settings_startup_gradient.png", THEME / "gradient.png")
+        run("install", "-Dm644", "--", audio, THEME / "welcome.wav")
+    run("plymouth-set-default-theme", "ps5-wc")
+    try:
+        run(*rebuild)
+    except subprocess.CalledProcessError:
+        run("plymouth-set-default-theme", previous)
+        raise
+    run("install", "-Dm755", "--", ROOT / "boot/play-intro", PLAYER)
+    run("install", "-Dm644", "--", ROOT / "boot" / UNIT.name, UNIT)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", UNIT.name)
+    if not args.dry_run and not {"splash", "rhgb"}.intersection(Path("/proc/cmdline").read_text().split()):
+        print("Enable the splash kernel option in your bootloader to play the intro at boot.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"PS5-WC boot setup: {error}")

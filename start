@@ -56,7 +56,10 @@ case "$mode" in
         ;;
     *) die 'Unknown option. Run start --help.' ;;
 esac
-unset WAYLAND_SOCKET
+unset WAYLAND_SOCKET PS5_WC_BOOT_WELCOME_PLAYED
+if [ "$mode" = --session-picker ] && [ -f /run/ps5-wc-boot-played ]; then
+    export PS5_WC_BOOT_WELCOME_PLAYED=1
+fi
 export XDG_CURRENT_DESKTOP=PS5-WC XDG_SESSION_DESKTOP=PS5-WC XDG_SESSION_TYPE=wayland
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
