@@ -2,7 +2,9 @@ import QtQuick
 
 FocusScope {
     id: intro
-    property bool showing: false
+    required property bool enabledAtLaunch
+    property bool completed: false
+    readonly property bool showing: enabledAtLaunch && !completed
     property real reveal: 0
     signal finished()
 
@@ -10,7 +12,6 @@ FocusScope {
     focus: showing
 
     function start() {
-        showing = true
         forceActiveFocus()
         animation.start()
     }
@@ -18,7 +19,7 @@ FocusScope {
     function finish() {
         if (!showing) return
         animation.stop()
-        showing = false
+        completed = true
         finished()
     }
 

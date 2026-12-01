@@ -180,7 +180,7 @@ Rectangle {
         anchors.fill: parent
         enabled: !startup.showing
         opacity: startup.showing ? 0 : 1
-        visible: opacity > 0
+        visible: !startup.showing
         Behavior on opacity { NumberAnimation { duration: 430; easing.type: Easing.OutCubic } }
         Text {
             x: root.width * 0.05
@@ -425,6 +425,7 @@ Rectangle {
     }
     StartupIntro {
         id: startup
+        enabledAtLaunch: root.startupEnabled
         anchors.fill: parent
         onFinished: picker.forceActiveFocus()
     }

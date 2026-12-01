@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import termios
 from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +89,42 @@ def progress(percent):
         print(f"PS5WC_PROGRESS {percent}", flush=True)
 
 
+def run_installer(option, env):
+    command = [ROOT / "install.sh", option]
+    if "PS5_WC_UPDATE_SOCKET" not in env:
+        return subprocess.run(command, cwd=ROOT, env=env).returncode
+
+    env["SUDO_ASKPASS"] = str(ROOT / "bin/ps5-wc-askpass")
+    # The compositor starts this updater as a new session leader. Give sudo a
+    # shared controlling terminal while keeping the normal progress pipes.
+    try:
+        master, slave = os.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+        except OSError:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+    except OSError:
+        return subprocess.run(command, cwd=ROOT, env=env).returncode
+    # Keep the master open until this short-lived session leader exits.
+    # Closing it while the session is alive would send SIGHUP.
+    with subprocess.Popen(command, cwd=ROOT, env=env) as installer:
+        while True:
+            try:
+                return installer.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                # Preserve sudo's own authorization across long builds. This
+                # never displays a prompt or overrides the user's sudo policy.
+                try:
+                    subprocess.run(["sudo", "-n", "-v"], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=3, check=False)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+
 def apply_update(expected):
     progress(8)
     source = json.loads(SOURCE.read_text())
@@ -114,10 +151,7 @@ def apply_update(expected):
     theme = Path("/etc/sddm.conf.d/zz-ps5-wc-beta.conf")
     own_theme = theme.is_file() and theme.read_text().splitlines()[:1] == [f"# Installed by {ROOT}"]
     option = "--sddm-theme" if own_theme else "--no-sddm-theme"
-    env = dict(os.environ)
-    if "PS5_WC_UPDATE_SOCKET" in env:
-        env["SUDO_ASKPASS"] = str(ROOT / "bin/ps5-wc-askpass")
-    return subprocess.run([ROOT / "install.sh", option], cwd=ROOT, env=env).returncode
+    return run_installer(option, dict(os.environ))
 
 
 def answer(prompt):
