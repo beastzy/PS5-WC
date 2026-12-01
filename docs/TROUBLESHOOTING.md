@@ -19,6 +19,18 @@ local TTY with `./start --tty` can show errors directly. Use the session
 journal for GDM and look in `~/.local/share/sddm/wayland-session.log` on
 SDDM when its default session-log path is in use.
 
+On a VM, the native session needs a virtual graphics adapter with a Linux
+DRM device and a usable Mesa EGL renderer. If the native session still
+exits, select the guest’s regular desktop at the login screen and try
+`./start --nested` there. Collect the session log to identify the failing
+step before retrying the native session.
+
+If the greeter is stuck, switch to a guest text console with **Ctrl+Alt+F3**
+(use the VM’s send-key menu if the host intercepts it). Log in there and
+run `journalctl -b -u display-manager --no-pager -n 80` to capture the
+handoff errors. On Debian, `sudo dpkg-reconfigure gdm3` lets you select
+GDM again if it is installed.
+
 ## Steam or controllers do not appear
 
 Confirm Steam is installed and can open under your account. PS5-WC starts

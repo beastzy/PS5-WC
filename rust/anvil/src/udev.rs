@@ -298,42 +298,32 @@ impl Backend for UdevData {
     }
 }
 
-pub fn run_udev() {
-    let mut event_loop = EventLoop::try_new().unwrap();
-    let display = Display::new().unwrap();
+pub fn run_udev() -> Result<(), String> {
+    let mut event_loop = EventLoop::try_new().map_err(|err| format!("Could not create the event loop: {err}"))?;
+    let display = Display::new().map_err(|err| format!("Could not create the Wayland display: {err}"))?;
     let mut display_handle = display.handle();
 
-    /*
-     * Initialize session
-     */
-    let (session, notifier) = match LibSeatSession::new() {
-        Ok(ret) => ret,
-        Err(err) => {
-            error!("Could not initialize a session: {}", err);
-            return;
-        }
-    };
-
-    /*
-     * Initialize the compositor
-     */
-    let primary_gpu = if let Ok(var) = std::env::var("ANVIL_DRM_DEVICE") {
-        DrmNode::from_path(var).expect("Invalid drm device path")
+    let (session, notifier) =
+        LibSeatSession::new().map_err(|err| format!("Could not initialize the login seat: {err}"))?;
+    let primary_gpu = if let Ok(path) = std::env::var("ANVIL_DRM_DEVICE") {
+        DrmNode::from_path(&path).map_err(|err| format!("Invalid DRM device {path}: {err}"))?
     } else {
         primary_gpu(session.seat())
-            .unwrap()
-            .and_then(|x| DrmNode::from_path(x).ok()?.node_with_type(NodeType::Render)?.ok())
-            .unwrap_or_else(|| {
+            .map_err(|err| format!("Could not find the primary DRM device: {err}"))?
+            .and_then(|path| DrmNode::from_path(path).ok())
+            .or_else(|| {
                 all_gpus(session.seat())
-                    .unwrap()
+                    .ok()?
                     .into_iter()
-                    .find_map(|x| DrmNode::from_path(x).ok())
-                    .expect("No GPU!")
+                    .find_map(|path| DrmNode::from_path(path).ok())
             })
+            .map(|node| node.node_with_type(NodeType::Render).and_then(Result::ok).unwrap_or(node))
+            .ok_or("No DRM graphics device on the login seat. Check the VM's virtual graphics adapter.")?
     };
     info!("Using {} as primary gpu.", primary_gpu);
 
-    let gpus = GpuManager::new(GbmGlesBackend::with_context_priority(ContextPriority::High)).unwrap();
+    let gpus = GpuManager::new(GbmGlesBackend::with_context_priority(ContextPriority::High))
+        .map_err(|err| format!("Could not initialize the graphics backend: {err}"))?;
 
     let data = UdevData {
         dh: display_handle.clone(),
@@ -360,13 +350,8 @@ pub fn run_udev() {
     /*
      * Initialize the udev backend
      */
-    let udev_backend = match UdevBackend::new(&state.seat_name) {
-        Ok(ret) => ret,
-        Err(err) => {
-            error!(error = ?err, "Failed to initialize udev backend");
-            return;
-        }
-    };
+    let udev_backend = UdevBackend::new(&state.seat_name)
+        .map_err(|err| format!("Could not initialize DRM device discovery: {err}"))?;
 
     /*
      * Initialize libinput backend
@@ -374,7 +359,8 @@ pub fn run_udev() {
     let mut libinput_context = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(
         state.backend_data.session.clone().into(),
     );
-    libinput_context.udev_assign_seat(&state.seat_name).unwrap();
+    libinput_context.udev_assign_seat(&state.seat_name)
+        .map_err(|_| format!("Could not attach input to seat {}", state.seat_name))?;
     let libinput_backend = LibinputInputBackend::new(libinput_context.clone());
 
     /*
@@ -485,10 +471,10 @@ pub fn run_udev() {
     });
 
     if let Some((device_id, path)) = primary_device {
-        let node = DrmNode::from_dev_id(device_id).expect("failed to get primary node");
-        state
-            .device_added(node, path)
-            .expect("failed to initialize primary node");
+        let node = DrmNode::from_dev_id(device_id)
+            .map_err(|err| format!("Could not open DRM node {device_id}: {err}"))?;
+        state.device_added(node, path)
+            .map_err(|err| format!("Could not initialize graphics on {}: {err}", path.display()))?;
     }
 
     let primary_device_id = primary_device.map(|(device_id, _)| device_id);
@@ -504,17 +490,10 @@ pub fn run_udev() {
             error!("Skipping device {device_id}: {err}");
         }
     }
-    state.shm_state.update_formats(
-        state
-            .backend_data
-            .gpus
-            .single_renderer(&primary_gpu)
-            .unwrap()
-            .shm_formats(),
-    );
-
     #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
-    let mut renderer = state.backend_data.gpus.single_renderer(&primary_gpu).unwrap();
+    let mut renderer = state.backend_data.gpus.single_renderer(&primary_gpu)
+        .map_err(|err| format!("Could not create a renderer on {primary_gpu}: {err}"))?;
+    state.shm_state.update_formats(renderer.shm_formats());
 
     #[cfg(feature = "debug")]
     {
@@ -636,14 +615,12 @@ pub fn run_udev() {
         // Seat activation, client I/O and shutdown all wake the event loop.
         let timeout = state.backend_data.session.is_active().then_some(Duration::from_millis(16));
         let result = event_loop.dispatch(timeout, &mut state);
-        if result.is_err() {
-            state.running.store(false, Ordering::SeqCst);
-        } else {
-            state.space.refresh();
-            state.popups.cleanup();
-            display_handle.flush_clients().unwrap();
-        }
+        result.map_err(|err| format!("Native session event loop failed: {err}"))?;
+        state.space.refresh();
+        state.popups.cleanup();
+        display_handle.flush_clients().map_err(|err| format!("Could not flush Wayland clients: {err}"))?;
     }
+    Ok(())
 }
 
 impl DrmLeaseHandler for AnvilState<UdevData> {
@@ -809,6 +786,8 @@ enum DeviceAddError {
     AddNode(egl::Error),
     #[error("The device has no render node")]
     NoRenderNode,
+    #[error("Could not create the DRM renderer: {0}")]
+    Renderer(String),
     #[error("Primary GPU is missing")]
     PrimaryGpuMissing,
 }
@@ -893,31 +872,22 @@ impl AnvilState<UdevData> {
         let (drm, notifier) = DrmDevice::new(fd.clone(), true).map_err(DeviceAddError::DrmDevice)?;
         let gbm = GbmDevice::new(fd).map_err(DeviceAddError::GbmDevice)?;
 
-        let registration_token = self
-            .handle
-            .insert_source(
-                notifier,
-                move |event, metadata, data: &mut AnvilState<_>| match event {
-                    DrmEvent::VBlank(crtc) => {
-                        profiling::scope!("vblank", &format!("{crtc:?}"));
-                        data.frame_finish(node, crtc, metadata);
-                    }
-                    DrmEvent::Error(error) => {
-                        error!("{:?}", error);
-                    }
-                },
-            )
-            .unwrap();
-
         let mut try_initialize_gpu = || {
             let display = unsafe { EGLDisplay::new(gbm.clone()).map_err(DeviceAddError::AddNode)? };
             let egl_device = EGLDevice::device_for_display(&display).map_err(DeviceAddError::AddNode)?;
 
-            if egl_device.is_software() {
-                return Err(DeviceAddError::NoRenderNode);
-            }
-
-            let render_node = egl_device.try_get_render_node().ok().flatten().unwrap_or(node);
+            let primary = self.backend_data.primary_gpu;
+            let is_primary = node == primary || primary.node_with_type(NodeType::Primary)
+                .and_then(Result::ok) == Some(node);
+            let render_node = if egl_device.is_software() {
+                if !is_primary {
+                    return Err(DeviceAddError::NoRenderNode);
+                }
+                info!(%node, "Using Mesa software rendering on the primary DRM device");
+                primary
+            } else {
+                egl_device.try_get_render_node().ok().flatten().unwrap_or(node)
+            };
             self.backend_data
                 .gpus
                 .as_mut()
@@ -957,11 +927,9 @@ impl AnvilState<UdevData> {
         } else {
             SUPPORTED_FORMATS
         };
-        let mut renderer = self
-            .backend_data
-            .gpus
+        let mut renderer = self.backend_data.gpus
             .single_renderer(&render_node.unwrap_or(self.backend_data.primary_gpu))
-            .unwrap();
+            .map_err(|err| DeviceAddError::Renderer(err.to_string()))?;
         let render_formats = renderer
             .as_mut()
             .egl_context()
@@ -979,6 +947,22 @@ impl AnvilState<UdevData> {
             color_formats.iter().copied(),
             render_formats,
         );
+
+        let registration_token = self
+            .handle
+            .insert_source(
+                notifier,
+                move |event, metadata, data: &mut AnvilState<_>| match event {
+                    DrmEvent::VBlank(crtc) => {
+                        profiling::scope!("vblank", &format!("{crtc:?}"));
+                        data.frame_finish(node, crtc, metadata);
+                    }
+                    DrmEvent::Error(error) => {
+                        error!("{:?}", error);
+                    }
+                },
+            )
+            .unwrap();
 
         self.backend_data.backends.insert(
             node,

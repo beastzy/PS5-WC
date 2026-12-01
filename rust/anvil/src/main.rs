@@ -60,7 +60,10 @@ fn main() {
         #[cfg(feature = "udev")]
         Some("--tty-udev") => {
             tracing::info!("Starting PS5-WC on a tty using udev");
-            anvil::udev::run_udev();
+            if let Err(error) = anvil::udev::run_udev() {
+                tracing::error!("{error}");
+                std::process::exit(1);
+            }
         }
         #[cfg(feature = "x11")]
         Some("--x11") => {

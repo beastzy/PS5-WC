@@ -168,5 +168,8 @@ fi
 run "$root/bin/ps5-wc-updates" configure
 
 if ! "$dry_run"; then
-    printf '\nSign out and select PS5-WC Beta in GDM or SDDM.\n'
+    printf '\nSign out and select PS5-WC Beta in your session picker.\n'
+    if [ "$theme" = yes ]; then
+        printf 'The theme appears when SDDM is the active login manager. See docs/INSTALLATION.md for Debian setup.\n'
+    fi
 fi

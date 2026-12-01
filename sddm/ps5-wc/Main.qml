@@ -89,6 +89,12 @@ Rectangle {
     }
     Connections {
         target: sddm
+        function onLoginSucceeded() {
+            // Some display servers retain the greeter during the session handoff.
+            // Clear its pending state so it can be reused if the session exits.
+            root.busy = false
+            root.back()
+        }
         function onLoginFailed() {
             root.busy = false
             root.error = qsTr("Sign-in failed. Try again.")
