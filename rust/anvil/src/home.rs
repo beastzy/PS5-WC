@@ -245,10 +245,8 @@ impl Home {
         let swap_confirm = read_toggle("swap_confirm");
         let do_not_disturb = read_toggle("do_not_disturb");
         let mut intro = Intro::default();
-        if reduced_motion {
-            intro.done = true;
-            intro.notices = true;
-        }
+        intro.done = reduced_motion || std::env::var_os("PS5_WC_SKIP_WELCOME").is_some();
+        intro.notices = reduced_motion;
         let profile = visual::profile(&root);
         let favorites = favorites::Favorites::read(&root);
         let hubs = hubs::Hubs::load(&root);
@@ -872,6 +870,10 @@ impl Home {
 
     fn advance_intro(&mut self, now: Instant) {
         if self.intro.done {
+            if !self.intro.notices {
+                self.intro.notices = true;
+                self.show_peripherals(self.status.controller, true, now);
+            }
             return;
         }
         self.intro.started.get_or_insert(now);

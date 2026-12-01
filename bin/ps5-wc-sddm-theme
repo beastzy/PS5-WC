@@ -10,7 +10,7 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "uninstall"))
+    parser.add_argument("action", choices=("install", "uninstall", "has-startup-intro"))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -34,6 +34,14 @@ def main():
     dest = directory / "ps5-wc"
     marker = dest / ".ps5-wc-install"
     settings = owner + "\n[Theme]\nCurrent=ps5-wc\n"
+
+    if args.action == "has-startup-intro":
+        theme = configparser.ConfigParser(strict=False, interpolation=None)
+        theme.read([dest / "theme.conf", dest / "theme.conf.user"])
+        enabled = theme.getboolean("General", "StartupIntroEnabled", fallback=False)
+        installed = (dest / "StartupIntro.qml").is_file() and (dest / "intro-background.png").is_file()
+        active = config.get("Theme", "Current", fallback="") == "ps5-wc"
+        return 0 if installed and active and enabled else 1
 
     def run(*command):
         if args.dry_run:
@@ -64,6 +72,7 @@ def main():
             parser.exit(1, f"Incomplete theme in {source}.\n")
         files = {str(f.relative_to(source)): f for f in source.rglob("*") if f.is_file()}
         files.update({name: root / "assets/sfx" / filename for name, filename in sounds.items()})
+        files["intro-background.png"] = root / "assets/ui/settings_startup_gradient.png"
         for file in files.values():
             if not file.is_file():
                 parser.exit(1, f"Missing SDDM theme asset: {file}\n")
@@ -105,4 +114,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

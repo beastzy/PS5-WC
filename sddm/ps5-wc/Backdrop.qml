@@ -2,6 +2,8 @@ import QtQuick
 
 Rectangle {
     id: sky
+    property url introArtwork
+    property real introOpacity: 0
     color: "#0c0d12"
     Canvas {
         anchors.fill: parent
@@ -23,6 +25,13 @@ Rectangle {
             c.fillStyle = haze
             c.fillRect(0, 0, 1, 1)
         }
+    }
+    Image {
+        anchors.fill: parent
+        source: sky.introArtwork
+        opacity: sky.introOpacity
+        visible: opacity > 0 && status === Image.Ready
+        fillMode: Image.Stretch
     }
     Item {
         anchors.fill: parent

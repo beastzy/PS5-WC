@@ -19,6 +19,7 @@ Rectangle {
     property bool loginComplete: false
     readonly property bool controllerEnabled: typeof config !== "undefined" && config.boolValue("ControllerEnabled")
     readonly property bool audioEnabled: typeof config !== "undefined" && config.boolValue("AudioEnabled")
+    readonly property bool startupEnabled: typeof config !== "undefined" && config.boolValue("StartupIntroEnabled")
     property date now: new Date()
 
     function cue(name) {
@@ -98,6 +99,10 @@ Rectangle {
         password.clear()
     }
     function controllerAction(action) {
+        if (startup.showing) {
+            startup.finish()
+            return
+        }
         if (busy || powerMenu.opened) return
         if (action === "back") {
             if (sessions.activeFocus)
@@ -166,10 +171,17 @@ Rectangle {
         }
     }
     Timer { interval: 1000; running: true; repeat: true; onTriggered: root.now = new Date() }
-    Backdrop { anchors.fill: parent }
+    Backdrop {
+        anchors.fill: parent
+        introArtwork: root.startupEnabled ? Qt.resolvedUrl("intro-background.png") : ""
+        introOpacity: startup.showing ? startup.opacity : 0
+    }
     Item {
         anchors.fill: parent
-        NumberAnimation on opacity { from: 0; to: 1; duration: 650; easing.type: Easing.OutCubic }
+        enabled: !startup.showing
+        opacity: startup.showing ? 0 : 1
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 430; easing.type: Easing.OutCubic } }
         Text {
             x: root.width * 0.05
             y: root.height * 0.053
@@ -411,5 +423,16 @@ Rectangle {
             }
         }
     }
-    Component.onCompleted: picker.forceActiveFocus()
+    StartupIntro {
+        id: startup
+        anchors.fill: parent
+        onFinished: picker.forceActiveFocus()
+    }
+
+    Component.onCompleted: {
+        if (root.startupEnabled)
+            startup.start()
+        else
+            picker.forceActiveFocus()
+    }
 }
