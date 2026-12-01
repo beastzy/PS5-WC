@@ -2,7 +2,7 @@
 Description=Play the PS5-WC Welcome animation and music
 Wants=plymouth-start.service
 After=plymouth-start.service systemd-user-sessions.service sound.target
-Before=display-manager.service plymouth-quit.service
+Before=display-manager.service sddm.service plymouth-quit.service
 ConditionKernelCommandLine=|splash
 ConditionKernelCommandLine=|rhgb
 ConditionVirtualization=!container
@@ -15,4 +15,4 @@ ExecStart=/usr/local/libexec/ps5-wc-boot-intro
 TimeoutStartSec=12
 
 [Install]
-WantedBy=display-manager.service
+WantedBy=graphical.target

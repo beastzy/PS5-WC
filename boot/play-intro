@@ -1,10 +1,14 @@
 #!/bin/sh
 set -eu
 
-plymouth --ping || exit 0
+plymouth --ping || {
+    printf '%s\n' 'Plymouth is unavailable. Skipping the PS5-WC boot intro.' >&2
+    exit 0
+}
 [ ! -e /run/ps5-wc-boot-played ] || exit 0
 plymouth show-splash || exit 0
 plymouth update --status=ps5-wc-startup || exit 0
+printf '%s\n' 'Starting the PS5-WC boot animation and music.'
 
 # Play directly through ALSA since the user's audio session starts after login.
 (

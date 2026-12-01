@@ -79,9 +79,11 @@ Enable the boot intro on a systemd machine that uses Plymouth and SDDM.
 ```
 
 This selects the PS5-WC Plymouth theme, rebuilds the initramfs, and enables
-the boot service. The bootloader must pass `splash` (or Fedora’s `rhgb`) to
-the kernel. After rebooting, the Welcome animation and music play together,
-then SDDM shows the profile picker. Select **PS5-WC Beta** to open the
+the boot service. When the installer detects GRUB, it adds a removable
+configuration file for `splash` if needed. With another bootloader, add
+`splash` yourself if `splash` or Fedora’s `rhgb` is missing.
+After rebooting, the Welcome animation and music play together, then SDDM
+shows the profile picker. Select **PS5-WC Beta** to open the
 dashboard directly. SDDM remembers the selected session.
 
 Boot audio uses ALSA before the desktop audio server starts. It defaults to
@@ -89,6 +91,9 @@ Boot audio uses ALSA before the desktop audio server starts. It defaults to
 `/etc/ps5-wc-boot.conf` to an ALSA device name from `aplay -L`. If boot audio
 is unavailable, the animation still plays. Devices routed only through the
 desktop audio server may be silent during boot.
+
+If the animation skips, run `./bin/ps5-wc-boot status` to see whether the
+service is installed, the kernel splash flag is active, and the intro ran.
 
 To restore the previous boot theme, run `./bin/ps5-wc-boot uninstall`. The
 full PS5-WC uninstaller also removes the boot intro if this checkout owns it.

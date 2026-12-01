@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +14,40 @@ THEME = Path("/usr/share/plymouth/themes/ps5-wc")
 MANIFEST = THEME / ".ps5-wc-boot"
 UNIT = Path("/etc/systemd/system/ps5-wc-boot-intro.service")
 PLAYER = Path("/usr/local/libexec/ps5-wc-boot-intro")
+SDDM_ORDER = Path("/etc/systemd/system/sddm.service.d/99-ps5-wc-boot.conf")
+GRUB_DROPIN = Path("/etc/default/grub.d/99-ps5-wc-boot.cfg")
+GRUB_CONFIG = Path("/boot/grub/grub.cfg")
+GRUB_SETTINGS = """# Managed by the PS5-WC boot-intro installer.
+case " ${GRUB_CMDLINE_LINUX:-} ${GRUB_CMDLINE_LINUX_DEFAULT:-} " in
+    *" splash "*|*" rhgb "*) ;;
+    *) GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT:-} splash" ;;
+esac
+"""
+SDDM_SETTINGS = """# Managed by the PS5-WC boot-intro installer.
+[Unit]
+Wants=plymouth-quit.service
+After=ps5-wc-boot-intro.service plymouth-quit.service
+"""
+os.environ["PATH"] = os.environ.get("PATH", os.defpath) + ":/usr/sbin:/sbin"
+
+
+def splash_enabled():
+    return bool({"splash", "rhgb"}.intersection(Path("/proc/cmdline").read_text().split()))
+
+
+def managed_file(path, expected):
+    return not path.is_symlink() and path.is_file() and path.read_text() == expected
+
+
+def status():
+    print(f"Boot intro installed: {'yes' if MANIFEST.is_file() else 'no'}")
+    print(f"Kernel splash option active: {'yes' if splash_enabled() else 'no'}")
+    print(f"Intro completed this boot: {'yes' if Path('/run/ps5-wc-boot-played').is_file() else 'no'}")
+    if shutil.which("plymouth-set-default-theme"):
+        print(f"Configured Plymouth theme: {default_theme()}", flush=True)
+    if shutil.which("systemctl"):
+        subprocess.run(["systemctl", "show", "--property=ActiveState,UnitFileState,ConditionResult,Result",
+                        UNIT.name], check=False)
 
 
 def initramfs_command():
@@ -31,9 +66,12 @@ def default_theme():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "uninstall"))
+    parser.add_argument("action", choices=("install", "uninstall", "status"))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.action == "status":
+        status()
+        return
 
     def run(*command):
         if args.dry_run:
@@ -50,6 +88,11 @@ def main():
             run("plymouth-set-default-theme", record["previous_theme"])
             run(*initramfs_command())
         run("systemctl", "disable", UNIT.name)
+        if managed_file(SDDM_ORDER, SDDM_SETTINGS):
+            run("rm", "-f", "--", SDDM_ORDER)
+        if managed_file(GRUB_DROPIN, GRUB_SETTINGS):
+            run("rm", "-f", "--", GRUB_DROPIN)
+            run("update-grub")
         run("rm", "-f", "--", UNIT, PLAYER, MANIFEST, *(
             THEME / name for name in ("ps5-wc.plymouth", "ps5-wc.script", "particle.png", "gradient.png", "welcome.wav")
         ))
@@ -69,6 +112,13 @@ def main():
         if not (plugins / "script.so").is_file():
             raise ValueError("Install the Plymouth script theme plugin (plymouth-themes on Debian).")
 
+    grub = GRUB_CONFIG.is_file() and Path("/etc/default/grub").is_file() and shutil.which("update-grub")
+    configure_grub = not splash_enabled() and grub
+    for path, settings in [(SDDM_ORDER, SDDM_SETTINGS), (GRUB_DROPIN, GRUB_SETTINGS)]:
+        if path == GRUB_DROPIN and not configure_grub:
+            continue
+        if (path.exists() or path.is_symlink()) and not managed_file(path, settings):
+            raise ValueError(f"Preserved existing configuration at {path}.")
     rebuild = initramfs_command() if not args.dry_run else ("<rebuild-initramfs>",)
     previous = (record["previous_theme"] if owned else
                 "<current-theme>" if args.dry_run else default_theme())
@@ -97,10 +147,21 @@ def main():
         raise
     run("install", "-Dm755", "--", ROOT / "boot/play-intro", PLAYER)
     run("install", "-Dm644", "--", ROOT / "boot" / UNIT.name, UNIT)
+    with tempfile.TemporaryDirectory() as directory:
+        stage = Path(directory)
+        order = stage / SDDM_ORDER.name
+        order.write_text(SDDM_SETTINGS)
+        run("install", "-Dm644", "--", order, SDDM_ORDER)
+        if configure_grub:
+            grub_config = stage / GRUB_DROPIN.name
+            grub_config.write_text(GRUB_SETTINGS)
+            run("install", "-Dm644", "--", grub_config, GRUB_DROPIN)
+            run("update-grub")
+            print("GRUB will pass the splash option starting on the next boot.")
     run("systemctl", "daemon-reload")
-    run("systemctl", "enable", UNIT.name)
-    if not args.dry_run and not {"splash", "rhgb"}.intersection(Path("/proc/cmdline").read_text().split()):
-        print("Enable the splash kernel option in your bootloader to play the intro at boot.")
+    run("systemctl", "reenable", UNIT.name)
+    if not args.dry_run and not splash_enabled() and not configure_grub:
+        print("Add splash to your bootloader’s kernel options, then reboot.")
 
 
 if __name__ == "__main__":
