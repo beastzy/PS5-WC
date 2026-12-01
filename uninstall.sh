@@ -22,9 +22,15 @@ fi
 
 desktop=$("$root/install-session" --print)
 launcher=$(printf '%s\n' "$desktop" | sed -n '/^Exec=/p')
-for entry in "$session_dir"/*.desktop; do
+legacy_launcher="Exec=\"$root/start\" --session-picker"
+set -- "$session_dir"/*.desktop
+if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
+    set -- "$@" /usr/local/share/wayland-sessions/*.desktop
+fi
+for entry do
     [ -f "$entry" ] && [ ! -L "$entry" ] || continue
-    grep -Fxq 'Name=PS5-WC Beta' "$entry" && grep -Fxq -- "$launcher" "$entry" || continue
+    grep -Fxq 'Name=PS5-WC Beta' "$entry" || continue
+    grep -Fxq -e "$launcher" -e "$legacy_launcher" -- "$entry" || continue
     if "$dry_run"; then
         printf 'Would remove session: %s\n' "$entry"
     else

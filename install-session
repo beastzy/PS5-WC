@@ -20,6 +20,13 @@ case "$root" in
 '*) printf 'The checkout path contains characters unsupported by the session installer.\n' >&2; exit 2 ;;
 esac
 
+# SDDM 0.21 on Debian expands the Exec value with an unquoted exec $@.
+# Quote only paths that need quoting, so ordinary paths work with that wrapper.
+launcher=$root/start
+case "$launcher" in
+    *[!a-zA-Z0-9_./-]*) launcher=\"$launcher\" ;;
+esac
+
 # The greeter cannot traverse private home directories. Verify the launcher
 # before installing the entry and let GDM run Exec after the user signs in.
 entry() {
@@ -27,7 +34,7 @@ entry() {
 [Desktop Entry]
 Name=PS5-WC Beta
 Comment=Console-style Wayland compositor
-Exec="$root/start" --session-picker
+Exec=$launcher --session-picker
 Type=Application
 EOF
 }
@@ -46,9 +53,23 @@ if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$desktop/$id.desktop"
 fi
 session_dir=${PS5_WC_SESSION_DIR:-/usr/share/wayland-sessions}
-if [ "$(id -u)" = 0 ]; then
-    install -Dm644 -- "$desktop/$id.desktop" "$session_dir/$id.desktop"
-else
-    sudo install -Dm644 -- "$desktop/$id.desktop" "$session_dir/$id.desktop"
+install_entry() {
+    if [ "$(id -u)" = 0 ]; then
+        install -Dm644 -- "$desktop/$id.desktop" "$1"
+    else
+        sudo install -Dm644 -- "$desktop/$id.desktop" "$1"
+    fi
+    printf 'Registered PS5-WC in %s\n' "$1"
+}
+
+install_entry "$session_dir/$id.desktop"
+# Debian's SDDM also scans /usr/local. Refresh an old copy only when
+# it points to this same checkout.
+if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
+    legacy="/usr/local/share/wayland-sessions/$id.desktop"
+    if [ -f "$legacy" ] && [ ! -L "$legacy" ] &&
+        grep -Fxq 'Name=PS5-WC Beta' "$legacy" &&
+        grep -Fxq -- "Exec=\"$root/start\" --session-picker" "$legacy"; then
+        install_entry "$legacy"
+    fi
 fi
-printf 'Registered PS5-WC in %s/%s.desktop\n' "$session_dir" "$id"

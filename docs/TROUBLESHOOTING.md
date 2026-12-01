@@ -19,6 +19,11 @@ local TTY with `./start --tty` can show errors directly. Use the session
 journal for GDM and look in `~/.local/share/sddm/wayland-session.log` on
 SDDM when its default session-log path is in use.
 
+If Debian 13's SDDM reports exit code 127 immediately after authentication,
+update the beta and run `./install-session` from the installed checkout.
+Use a checkout path without spaces or special characters on this SDDM
+version so its session wrapper can run the launcher.
+
 On a VM, the native session needs a virtual graphics adapter with a Linux
 DRM device and a usable Mesa EGL renderer. If the native session still
 exits, select the guest’s regular desktop at the login screen and try
