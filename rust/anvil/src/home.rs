@@ -12,6 +12,7 @@ mod scene;
 mod search_keyboard;
 mod services;
 mod status;
+pub(crate) mod updates;
 mod visual;
 
 use std::{
@@ -121,6 +122,8 @@ pub enum HomeAction {
     FinishDisplay(bool),
     SetVrr(String, bool),
     Suspend,
+    CheckUpdates,
+    InstallUpdate(String),
     ResumeControl,
     ShowHome,
     RefreshSwitcher,
@@ -154,6 +157,7 @@ pub struct Home {
     setting: usize,
     category: usize,
     settings_options: bool,
+    update_dialog: Option<updates::Dialog>,
     scale_menu: Option<usize>,
     return_page: Page,
     menu_size: f64,
@@ -273,6 +277,7 @@ impl Home {
             setting: 0,
             category: 0,
             settings_options: false,
+            update_dialog: None,
             scale_menu: None,
             return_page: Page::Games,
             menu_size,
@@ -631,6 +636,11 @@ impl Home {
                 }
             }
             (1, 3) => return HomeAction::Suspend,
+            (1, 4) => {
+                self.update_dialog = Some(updates::Dialog::Checking(self.version));
+                self.changed();
+                return HomeAction::CheckUpdates;
+            }
             (0, 4) => return HomeAction::OpenDisplays,
             (5, 0) => self.open_welcome_hub(),
             (5, 1) => self.customize_welcome(),
@@ -963,6 +973,9 @@ impl Home {
         } else {
             sym
         };
+        if let Some(action) = self.press_update_password(sym, true) {
+            return action;
+        }
         let was_search = self.overlay == Overlay::Search;
         let action = self.press(sym);
         if !was_search && self.overlay == Overlay::Search {
@@ -1017,6 +1030,9 @@ impl Home {
     }
 
     fn press_inner(&mut self, sym: Keysym) -> HomeAction {
+        if self.update_dialog_visible() {
+            return self.press_update(sym);
+        }
         if self.overlay == Overlay::Hubs {
             return self.press_hubs(sym);
         }
@@ -1207,6 +1223,9 @@ impl Home {
     }
 
     fn click_inner(&mut self, x: f64, y: f64, now: Instant) -> HomeAction {
+        if self.update_dialog_visible() {
+            return self.click_update(x, y);
+        }
         if self.overlay == Overlay::Hubs {
             return self.click_hubs(x * WIDTH, y * HEIGHT);
         }
@@ -1711,6 +1730,7 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     state.home.audio = Some(Audio::start(&state.home.root));
     state.home.set_audio_active(active);
     status::monitor(state);
+    updates::install(state);
     services::install(state);
     hubs::install(state);
     crate::recording::install(state);
@@ -1810,7 +1830,7 @@ const SETTINGS: [(&str, &[&str]); 6] = [
             "HDR",
         ],
     ),
-    ("System", &["Log Out", "Shut Down", "Terminal", "Suspend"]),
+    ("System", &["Log Out", "Shut Down", "Terminal", "Suspend", "Updates"]),
     ("About", &["PS5-WC", "Installed Build", "Resolution"]),
     (
         "Performance",

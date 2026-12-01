@@ -47,8 +47,26 @@ desktop, use `./start --nested`.
 
 ## Update or remove
 
-Pull the new commits and run `./install.sh --skip-deps`. Run the installer
-without that option when the update requires new packages.
+The installer records the Git branch and remote it was installed from.
+In a native PS5-WC session, updates are checked in the background and
+announced in **Control Center → Notifications**. Main installs follow
+main, and installations from other branches follow their recorded branch.
+
+Open **Settings → System → Updates** to check now. Choose **Update** to
+confirm and watch progress. If administrator authentication is needed,
+type your password or use the on-screen keyboard with the D-pad and the
+confirm button. After installation, choose whether to reboot. The new
+build starts at the next sign-in.
+
+The updater requires a clean checkout that can fast-forward. It reuses
+the installed session ID, build profile, and dependency installation
+preference. If you manage dependencies yourself, install any new
+requirements before retrying a failed build. The update log is saved
+to `state/update.log`.
+
+To update manually from the installed branch, run `git pull --ff-only`
+and then `./install.sh`. Add `--skip-deps` if you manage dependencies
+yourself.
 
 From another desktop or a local TTY, run this in the installed checkout:
 

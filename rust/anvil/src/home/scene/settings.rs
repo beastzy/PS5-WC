@@ -15,6 +15,7 @@ pub(super) struct SettingsLayers {
     options: Option<Layer>,
     highlight: Option<Layer>,
     dropdown: Option<Layer>,
+    update_dialog: Option<Layer>,
     pub(super) snapshot: Option<(u64, u64)>,
     category: Option<usize>,
     values: Vec<String>,
@@ -47,6 +48,15 @@ impl Scene {
                 layers.values = values;
             }
             layers.snapshot = Some(snapshot);
+        }
+        if home.update_dialog_visible() {
+            output.add(
+                elements, renderer, &mut layers.update_dialog, whole, 1, false,
+                Revision::fixed(home.version, 0), 1., 0.,
+                |cr| home.paint_update_dialog(cr, layout),
+            );
+        } else {
+            layers.update_dialog = None;
         }
         if let Some(selected) = home.scale_menu {
             let Rect(x, y, width, row) = layout.scale_choice(0);

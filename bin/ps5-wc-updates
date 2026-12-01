@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Remember an install's Git source and check its exact upstream branch."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import termios
+from urllib.parse import urlsplit, urlunsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "state/update-source.json"
+
+
+def git(*args, check=True):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="/bin/false",
+               SSH_ASKPASS="/bin/false", GCM_INTERACTIVE="never",
+               GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8")
+    return subprocess.run(["git", "-C", ROOT, *args], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                          timeout=20, check=check, env=env)
+
+
+def configure(session_id, skip_deps, debug):
+    head = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    if head.returncode:
+        return disable("this installation has no checked-out Git branch")
+    branch = head.stdout.strip()
+    remote = git("config", "--get", f"branch.{branch}.remote", check=False).stdout.strip() or "origin"
+    ref = git("config", "--get", f"branch.{branch}.merge", check=False).stdout.strip() or f"refs/heads/{branch}"
+    url = git("remote", "get-url", "--", remote, check=False).stdout.strip()
+    if not url or not ref.startswith("refs/heads/") or remote == ".":
+        return disable("this branch has no upstream repository")
+    if url.startswith(("https://", "http://")):
+        parsed = urlsplit(url)
+        # Never persist an embedded password, token, or query string.
+        url = urlunsplit((parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, "", ""))
+    elif ":" not in url and not Path(url).is_absolute():
+        url = str((ROOT / url).resolve())
+
+    source = dict(url=url, ref=ref, local_branch=branch,
+                  commit=git("rev-parse", "--verify", "HEAD").stdout.strip(),
+                  session_id=session_id, skip_deps=skip_deps, debug=debug)
+    if os.environ.get("PS5_WC_SESSION_DIR"):
+        source["session_dir"] = os.environ["PS5_WC_SESSION_DIR"]
+    SOURCE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=SOURCE.parent, delete=False) as dest:
+        try:
+            json.dump(source, dest)
+            dest.flush()
+            os.replace(dest.name, SOURCE)
+        finally:
+            Path(dest.name).unlink(missing_ok=True)
+    print(f"Background updates will check {ref.removeprefix('refs/heads/')}.")
+    return 0
+
+
+def disable(reason):
+    SOURCE.unlink(missing_ok=True)
+    print(f"Background update checks disabled: {reason}.", file=sys.stderr)
+    return 0
+
+
+def remote_tip(source):
+    ref = source["ref"]
+    rows = git("ls-remote", "--exit-code", "--refs", "--", source["url"], ref).stdout.splitlines()
+    tip = next((sha for sha, name in (line.split("\t", 1) for line in rows) if name == ref), None)
+    if tip is None:
+        raise ValueError("upstream branch unavailable")
+    return tip
+
+
+def check(quiet, revision_only):
+    source = json.loads(SOURCE.read_text())
+    tip = remote_tip(source)
+    installed = source["commit"]
+    branch = source["ref"].removeprefix("refs/heads/")
+    if tip == installed or git("merge-base", "--is-ancestor", tip, installed, check=False).returncode == 0:
+        if not quiet and not revision_only:
+            print(f"PS5-WC is up to date on {branch}.")
+    elif revision_only:
+        print(tip)
+    else:
+        print(f"PS5-WC update available on {branch} ({tip[:8]}).")
+    return 0
+
+
+def progress(percent):
+    if os.environ.get("PS5_WC_UPDATE_SOCKET"):
+        print(f"PS5WC_PROGRESS {percent}", flush=True)
+
+
+def run_installer(options, env):
+    command = [ROOT / "install.sh", *options]
+    if "PS5_WC_UPDATE_SOCKET" not in env:
+        return subprocess.run(command, cwd=ROOT, env=env).returncode
+
+    env["SUDO_ASKPASS"] = str(ROOT / "bin/ps5-wc-askpass")
+    # The compositor starts this updater as a new session leader. Give sudo a
+    # shared controlling terminal while keeping the normal progress pipes.
+    try:
+        master, slave = os.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+        except OSError:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+    except OSError:
+        return subprocess.run(command, cwd=ROOT, env=env).returncode
+    # Keep the master open until this short-lived session leader exits.
+    # Closing it while the session is alive would send SIGHUP.
+    with subprocess.Popen(command, cwd=ROOT, env=env) as installer:
+        while True:
+            try:
+                return installer.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                # Preserve sudo's own authorization across long builds. This
+                # never displays a prompt or overrides the user's sudo policy.
+                try:
+                    subprocess.run(["sudo", "-n", "-v"], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=3, check=False)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+
+def apply_update(expected):
+    progress(8)
+    source = json.loads(SOURCE.read_text())
+    head = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    branch = head.stdout.strip()
+    tracked = git("config", "--get", f"branch.{branch}.merge", check=False).stdout.strip()
+    matching = branch == source["local_branch"] if "local_branch" in source else (
+        branch == source["ref"].removeprefix("refs/heads/") or tracked == source["ref"]
+    )
+    if head.returncode or not matching:
+        raise ValueError("Switch to the branch PS5-WC was installed from and try again.")
+    if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        raise ValueError("Save or commit your local changes before updating.")
+    if not expected or remote_tip(source) != expected:
+        raise ValueError("The available update changed. Check for updates again.")
+    progress(22)
+    git("fetch", "--no-tags", "--", source["url"], source["ref"])
+    if git("rev-parse", "--verify", "FETCH_HEAD").stdout.strip() != expected:
+        raise ValueError("The available update changed. Check for updates again.")
+    if git("merge-base", "--is-ancestor", "HEAD", expected, check=False).returncode:
+        raise ValueError("The branch has local commits or has diverged. Resolve it before updating.")
+    progress(35)
+    subprocess.run(["git", "merge", "--ff-only", expected], cwd=ROOT, check=True)
+    options = []
+    if source.get("session_id"):
+        options.extend(["--session-id", source["session_id"]])
+    if source.get("skip_deps"):
+        options.append("--skip-deps")
+    if source.get("debug"):
+        options.append("--debug")
+    env = dict(os.environ)
+    if source.get("session_dir"):
+        env["PS5_WC_SESSION_DIR"] = source["session_dir"]
+    return run_installer(options, env)
+
+
+def answer(prompt):
+    try:
+        return input(prompt).strip().lower()
+    except EOFError:
+        return ""
+
+
+def finish_interactive(status):
+    if status:
+        answer("Update failed. Press Enter to return to PS5-WC.")
+        return status
+
+    while True:
+        choice = answer("Update installed. Reboot now? [y/N] ")
+        if choice in ("", "n", "no"):
+            return 0
+        if choice in ("y", "yes"):
+            reboot = subprocess.run(["systemctl", "reboot"], check=False)
+            if reboot.returncode:
+                answer("Could not reboot. Press Enter to return to PS5-WC.")
+            return reboot.returncode
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("configure", "check", "apply"))
+    parser.add_argument("revision", nargs="?")
+    parser.add_argument("--session-id", help="record the installed session ID")
+    parser.add_argument("--skip-deps", action="store_true", help="remember manually managed dependencies")
+    parser.add_argument("--debug", action="store_true", help="remember a debug installation")
+    parser.add_argument("--quiet", action="store_true", help="only print when an update is available")
+    parser.add_argument("--revision-only", action="store_true", help="print only the available revision")
+    parser.add_argument("--interactive", action="store_true", help="offer to reboot after installing")
+    args = parser.parse_args()
+    try:
+        if args.action == "configure":
+            sys.exit(configure(args.session_id, args.skip_deps, args.debug))
+        if args.action == "apply":
+            with SOURCE.with_name("update.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise ValueError("An update is already running.") from None
+                installed = apply_update(args.revision)
+            sys.exit(finish_interactive(installed) if args.interactive else installed)
+        sys.exit(check(args.quiet, args.revision_only))
+    except ValueError as error:
+        print(f"PS5-WC update: {error}", file=sys.stderr)
+        sys.exit(finish_interactive(1) if args.interactive else 1)
+    except (OSError, KeyError, subprocess.SubprocessError):
+        print("Could not access the PS5-WC install source or upstream branch.", file=sys.stderr)
+        sys.exit(finish_interactive(1) if args.interactive else 1)

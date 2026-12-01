@@ -47,8 +47,13 @@ fn main() {
         }
         return;
     }
+    let revision = option_env!("PS5_WC_BUILD_REVISION").unwrap_or("unknown");
+    if arg.as_deref() == Some("--build-revision") {
+        println!("{revision}");
+        return;
+    }
     if arg.as_deref() == Some("--version") {
-        println!("PS5-WC (Smithay 0.7.0)");
+        println!("PS5-WC (Smithay 0.7.0, build {revision})");
         return;
     }
     match arg.as_ref().map(|s| &s[..]) {

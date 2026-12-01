@@ -1,6 +1,24 @@
 #!/bin/sh
 set -eu
 
+sudo() {
+    if [ -n "${PS5_WC_UPDATE_SOCKET:-}" ]; then
+        if [ "$1" = apt-get ]; then
+            command sudo -A env DEBIAN_FRONTEND=noninteractive "$@"
+        else
+            command sudo -A "$@"
+        fi
+    else
+        command sudo "$@"
+    fi
+}
+
+progress() {
+    if [ -n "${PS5_WC_UPDATE_SOCKET:-}" ]; then
+        printf 'PS5WC_PROGRESS %s\n' "$1"
+    fi
+}
+
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 skip_deps=false
 dry_run=false
@@ -43,7 +61,7 @@ if [ -z "$session_id" ]; then
     previous="$session_dir/console-de-wayland.desktop"
     if [ ! -e "$session_dir/ps5-wc.desktop" ] && [ -r "$previous" ] &&
         grep -Fxq 'Name=PS5-WC' "$previous" &&
-        grep -Fxq "Exec=\"$root/start\" --session-picker" "$previous"; then
+        grep -Fxq -e "Exec=\"$root/start\" --session-picker" -e "Exec=$root/start --session-picker" "$previous"; then
         session_id=console-de-wayland
     fi
 fi
@@ -120,6 +138,7 @@ if ! "$dry_run"; then
     [ -w "$root" ] || die 'Use a checkout that your login user can write to.'
     command -v sudo >/dev/null 2>&1 || die 'Install sudo to set up the system session entry.'
 fi
+progress 42
 if ! "$skip_deps"; then install_dependencies; fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -139,7 +158,24 @@ fi
 
 set -- --locked --target-dir "$root/rust/target"
 if [ -n "$profile" ]; then set -- "$@" "$profile"; fi
+progress 65
 run "$root/build-rust" "$@"
+build=debug
+if [ -n "$profile" ]; then build=release; fi
+if ! "$dry_run"; then
+    binary="$root/rust/target/$build/ps5-wc"
+    [ -x "$binary" ] || die "Build did not produce $binary."
+    revision=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || printf 'unknown')
+    installed=$("$binary" --build-revision) || die 'Could not run the newly built compositor.'
+    [ "$installed" = "$revision" ] || die "Built revision $installed does not match checkout $revision."
+    mkdir -p "$root/state"
+    selection=$(mktemp "$root/state/.installed-profile.XXXXXX")
+    trap 'rm -f -- "$selection"' 0
+    printf '%s\n' "$build" > "$selection"
+    mv -f -- "$selection" "$root/state/installed-profile"
+    trap - 0
+fi
+progress 90
 run "$root/install-session" --session-id "$session_id"
 rule=70-ps5-wc-cyclone.rules
 if ! cmp -s "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"; then
@@ -150,6 +186,12 @@ if ! cmp -s "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"; then
             --property-match=ID_VENDOR_ID=3537 --property-match=ID_MODEL_ID="$product"
     done
 fi
+
+progress 98
+set -- --session-id "$session_id"
+if "$skip_deps"; then set -- "$@" --skip-deps; fi
+if [ "$build" = debug ]; then set -- "$@" --debug; fi
+run "$root/bin/ps5-wc-updates" configure "$@"
 
 if ! "$dry_run"; then
     printf '\nSign out and select PS5-WC in GDM or SDDM.\n'
