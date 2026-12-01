@@ -13,19 +13,26 @@ Rectangle {
     property string loginName: ""
     property string displayName: ""
     property string error: ""
+    property string profilePortrait: ""
+    property Item entryField: password
+    property bool keyboardSubmitted: false
     property date now: new Date()
 
-    function choose(index) {
+    function choose(index, useKeyboard = false) {
         selection = index
         const profile = index > 0 ? users.itemAt(index - 1) : null
         loginName = profile ? profile.login : ""
         displayName = profile ? profile.label : ""
+        profilePortrait = profile ? profile.portrait : ""
         signing = true
         error = ""
         password.clear()
         manual.clear()
-        if (profile) password.forceActiveFocus()
-        else manual.forceActiveFocus()
+        entryField = profile ? password : manual
+        keyboard.reset()
+        if (useKeyboard) keyboard.forceActiveFocus()
+        else entryField.forceActiveFocus()
+        hidePlatformKeyboard()
     }
     function back() {
         if (busy) return
@@ -35,9 +42,38 @@ Rectangle {
         error = ""
         picker.forceActiveFocus()
     }
+    function hidePlatformKeyboard() {
+        if (signing && Qt.inputMethod.visible) Qt.inputMethod.hide()
+    }
+
+    function editField(value, deleting) {
+        const field = entryField
+        const from = field.selectionStart
+        const to = field.selectionEnd
+        if (from !== to) {
+            field.remove(from, to)
+        } else if (deleting && from > 0) {
+            const at = field.text.charCodeAt(from - 1)
+            const previous = field.text.charCodeAt(from - 2)
+            const count = at >= 0xdc00 && at <= 0xdfff
+                       && previous >= 0xd800 && previous <= 0xdbff ? 2 : 1
+            field.remove(from - count, from)
+        }
+        if (!deleting) field.insert(from, value)
+    }
+
+    function confirmKeyboard() {
+        if (entryField === manual) {
+            if (manual.text.trim()) entryField = password
+        } else {
+            submit()
+        }
+    }
+
     function submit() {
         const name = loginName || manual.text.trim()
         if (!name || busy || sessions.currentIndex < 0) return
+        keyboardSubmitted = keyboard.activeFocus
         busy = true
         error = ""
         sddm.login(name, password.text, sessions.currentIndex)
@@ -59,19 +95,24 @@ Rectangle {
                 (signing ? password : picker).forceActiveFocus()
             return
         }
-        if (action === "down") {
-            sessions.forceActiveFocus()
-        } else if (signing) {
-            if (action === "select") {
-                if (manual.activeFocus) password.forceActiveFocus()
-                else if (password.text.length > 0) submit()
-                else password.forceActiveFocus()
-            }
+        if (signing) {
+            keyboard.forceActiveFocus()
+            if (action === "left") keyboard.move(-1, 0)
+            if (action === "right") keyboard.move(1, 0)
+            if (action === "up") keyboard.move(0, -1)
+            if (action === "down") keyboard.move(0, 1)
+            if (action === "select") keyboard.activate()
         } else {
+            if (action === "down") sessions.forceActiveFocus()
             if (action === "left") selection = Math.max(0, selection - 1)
             if (action === "right") selection = Math.min(users.count, selection + 1)
-            if (action === "select") choose(selection)
+            if (action === "select") choose(selection, true)
         }
+    }
+
+    Connections {
+        target: Qt.inputMethod
+        function onVisibleChanged() { root.hidePlatformKeyboard() }
     }
 
     Loader {
@@ -98,7 +139,8 @@ Rectangle {
         function onLoginFailed() {
             root.busy = false
             root.error = qsTr("Sign-in failed. Try again.")
-            password.forceActiveFocus()
+            if (root.keyboardSubmitted) keyboard.forceActiveFocus()
+            else password.forceActiveFocus()
         }
     }
     Timer { interval: 1000; running: true; repeat: true; onTriggered: root.now = new Date() }
@@ -176,40 +218,91 @@ Rectangle {
             }
         }
         Column {
-            anchors.centerIn: parent
-            width: Math.min(root.width * 0.82, 410 * root.u)
-            spacing: 18 * root.u
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: parent.height * (root.loginName ? 0.22 : 0.17)
+            width: Math.min(root.width * 0.9, 660 * root.u)
+            spacing: 12 * root.u
             visible: root.signing
-            Text {
-                text: root.displayName || qsTr("Other User")
-                color: "white"
-                width: parent.width
-                elide: Text.ElideRight
-                horizontalAlignment: Text.AlignHCenter
-                font.pixelSize: 44 * root.u
-                font.weight: Font.Light
+
+            Profile {
+                anchors.horizontalCenter: parent.horizontalCenter
+                label: root.displayName || qsTr("Other User")
+                portrait: root.profilePortrait
+                other: !root.loginName
+                chosen: true
+                enabled: false
+                unit: root.u * 0.65
             }
             TextField {
                 id: manual
-                width: parent.width
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(parent.width, 320 * root.u)
                 visible: !root.loginName
                 enabled: !root.busy
-                font.pixelSize: 23 * root.u
-                padding: 13 * root.u
+                font.pixelSize: 21 * root.u
+                padding: 8 * root.u
                 placeholderText: qsTr("Username")
+                inputMethodHints: Qt.ImhNoPredictiveText
+                color: "#f3f4f8"
+                placeholderTextColor: "#b2b6c0"
+                selectionColor: "#5c7095"
+                background: Rectangle {
+                    radius: 8 * root.u
+                    color: "transparent"
+                    border.width: Math.max(1, root.u * (root.entryField === manual ? 2 : 1))
+                    border.color: root.entryField === manual ? "#ffffff" : "#baffffff"
+                }
+                onActiveFocusChanged: {
+                    if (activeFocus) {
+                        root.entryField = manual
+                        root.hidePlatformKeyboard()
+                    }
+                }
                 onAccepted: password.forceActiveFocus()
+                Keys.onDownPressed: keyboard.forceActiveFocus()
                 Keys.onEscapePressed: root.back()
             }
             TextField {
                 id: password
-                width: parent.width
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(parent.width, 320 * root.u)
                 enabled: !root.busy
-                font.pixelSize: 23 * root.u
-                padding: 13 * root.u
+                font.pixelSize: 21 * root.u
+                padding: 8 * root.u
                 placeholderText: qsTr("Password")
                 echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                color: "#f3f4f8"
+                placeholderTextColor: "#b2b6c0"
+                selectionColor: "#5c7095"
+                background: Rectangle {
+                    radius: 8 * root.u
+                    color: "transparent"
+                    border.width: Math.max(1, root.u * (root.entryField === password ? 2 : 1))
+                    border.color: root.entryField === password ? "#ffffff" : "#baffffff"
+                }
+                onActiveFocusChanged: {
+                    if (activeFocus) {
+                        root.entryField = password
+                        root.hidePlatformKeyboard()
+                    }
+                }
                 onAccepted: root.submit()
+                Keys.onUpPressed: if (manual.visible) manual.forceActiveFocus()
+                Keys.onDownPressed: keyboard.forceActiveFocus()
                 Keys.onEscapePressed: root.back()
+            }
+            Item { width: 1; height: 13 * root.u }
+            LoginKeyboard {
+                id: keyboard
+                unit: root.u
+                width: parent.width
+                enabled: !root.busy
+                confirmLabel: root.entryField === manual ? qsTr("Next") : qsTr("Sign In")
+                onCharacter: value => root.editField(value, false)
+                onErase: root.editField("", true)
+                onConfirm: root.confirmKeyboard()
+                onBack: root.back()
             }
             Text {
                 visible: text.length > 0
@@ -220,19 +313,20 @@ Rectangle {
                 font.pixelSize: 18 * root.u
             }
             Row {
-                spacing: 12 * root.u
                 anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 16 * root.u
                 ActionButton {
-                    unit: root.u
+                    unit: root.u * 0.82
                     text: qsTr("Back")
                     enabled: !root.busy
                     onClicked: root.back()
                 }
-                ActionButton {
-                    unit: root.u
-                    text: root.busy ? qsTr("Signing in…") : qsTr("Sign In")
-                    enabled: !root.busy && (root.loginName || manual.text.trim()) && sessions.currentIndex >= 0
-                    onClicked: root.submit()
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.busy ? qsTr("Signing in…")
+                        : qsTr("Arrow keys or D-pad to move  ·  Enter or Cross/A to select")
+                    color: "#c5c7ce"
+                    font.pixelSize: 17 * root.u
                 }
             }
         }

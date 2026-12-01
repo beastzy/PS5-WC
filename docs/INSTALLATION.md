@@ -62,8 +62,10 @@ from the session picker.
 
 In the SDDM profile picker, use the D-pad to choose a profile and Cross/A
 to select it. Press Down to focus the desktop session picker, then Left or
-Right to choose a session and Cross/A to confirm. Circle/B goes back. Enter
-your Linux password with the keyboard, then press Cross/A or Enter to sign in.
+Right to choose a session and Cross/A to confirm. Circle/B goes back. A compact keyboard opens below the selected profile.
+Use the arrow keys or D-pad to move, then Enter or Cross/A to select a key.
+The symbol layout and Shift are on the bottom row. Choose **Sign In** to
+submit. You can also type directly in the password field.
 The controller must already be paired or plugged in and accessible to the
 active SDDM seat. For `--skip-deps`, provide the Qt 6 QML development tools,
 SDL3 development files, pkg-config, and a C++17 compiler.
