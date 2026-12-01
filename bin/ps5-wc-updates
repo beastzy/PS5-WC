@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Remember an install's Git source and check its exact upstream branch."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit, urlunsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "state/update-source.json"
+
+
+def git(*args, check=True):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="/bin/false",
+               SSH_ASKPASS="/bin/false", GCM_INTERACTIVE="never",
+               GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8")
+    return subprocess.run(["git", "-C", ROOT, *args], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                          timeout=20, check=check, env=env)
+
+
+def configure():
+    head = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    if head.returncode:
+        return disable("this installation has no checked-out Git branch")
+    branch = head.stdout.strip()
+    remote = git("config", "--get", f"branch.{branch}.remote", check=False).stdout.strip() or "origin"
+    ref = git("config", "--get", f"branch.{branch}.merge", check=False).stdout.strip() or f"refs/heads/{branch}"
+    url = git("remote", "get-url", "--", remote, check=False).stdout.strip()
+    if not url or not ref.startswith("refs/heads/") or remote == ".":
+        return disable("this branch has no upstream repository")
+    if url.startswith(("https://", "http://")):
+        parsed = urlsplit(url)
+        # Never persist an embedded password, token, or query string.
+        url = urlunsplit((parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, "", ""))
+    elif ":" not in url and not Path(url).is_absolute():
+        url = str((ROOT / url).resolve())
+
+    source = dict(url=url, ref=ref, commit=git("rev-parse", "--verify", "HEAD").stdout.strip())
+    SOURCE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=SOURCE.parent, delete=False) as dest:
+        try:
+            json.dump(source, dest)
+            dest.flush()
+            os.replace(dest.name, SOURCE)
+        finally:
+            Path(dest.name).unlink(missing_ok=True)
+    print(f"Background updates will check {ref.removeprefix('refs/heads/')}.")
+    return 0
+
+
+def disable(reason):
+    SOURCE.unlink(missing_ok=True)
+    print(f"Background update checks disabled: {reason}.", file=sys.stderr)
+    return 0
+
+
+def check(quiet):
+    source = json.loads(SOURCE.read_text())
+    ref, installed = source["ref"], source["commit"]
+    rows = git("ls-remote", "--exit-code", "--refs", "--", source["url"], ref).stdout.splitlines()
+    tip = next((sha for sha, name in (line.split("\t", 1) for line in rows) if name == ref), None)
+    if tip is None:
+        raise ValueError("upstream branch unavailable")
+    branch = ref.removeprefix("refs/heads/")
+    if tip == installed or git("merge-base", "--is-ancestor", tip, installed, check=False).returncode == 0:
+        if not quiet:
+            print(f"PS5-WC is up to date on {branch}.")
+    else:
+        print(f"PS5-WC update available on {branch} ({tip[:8]}).")
+    return 0
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("configure", "check"))
+    parser.add_argument("--quiet", action="store_true", help="only print when an update is available")
+    args = parser.parse_args()
+    try:
+        sys.exit(configure() if args.action == "configure" else check(args.quiet))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        print("Could not access the PS5-WC install source or upstream branch.", file=sys.stderr)
+        sys.exit(1)

@@ -24,7 +24,7 @@ desktop=$("$root/install-session" --print)
 launcher=$(printf '%s\n' "$desktop" | sed -n '/^Exec=/p')
 for entry in "$session_dir"/*.desktop; do
     [ -f "$entry" ] && [ ! -L "$entry" ] || continue
-    grep -Fxq 'Name=PS5-WC' "$entry" && grep -Fxq -- "$launcher" "$entry" || continue
+    grep -Fxq 'Name=PS5-WC Beta' "$entry" && grep -Fxq -- "$launcher" "$entry" || continue
     if "$dry_run"; then
         printf 'Would remove session: %s\n' "$entry"
     else
@@ -34,13 +34,25 @@ for entry in "$session_dir"/*.desktop; do
 done
 
 rule=/etc/udev/rules.d/70-ps5-wc-cyclone.rules
-if cmp -s "$root/data/udev/70-ps5-wc-cyclone.rules" "$rule"; then
+if [ -f "$root/state/installed-cyclone-rule" ] &&
+    ! grep -Fxl 'Name=PS5-WC' "$session_dir"/*.desktop >/dev/null 2>&1 &&
+    cmp -s "$root/data/udev/70-ps5-wc-cyclone.rules" "$rule"; then
     if "$dry_run"; then
         printf 'Would remove GameSir access rule: %s\n' "$rule"
     else
         sudo rm -f -- "$rule"
         sudo udevadm control --reload-rules
     fi
+fi
+
+if "$dry_run"; then
+    "$root/bin/ps5-wc-sddm-theme" uninstall --dry-run
+    if [ -f "$root/state/update-source.json" ]; then
+        printf 'Would remove update source: %s\n' "$root/state/update-source.json"
+    fi
+else
+    "$root/bin/ps5-wc-sddm-theme" uninstall
+    rm -f -- "$root/state/update-source.json" "$root/state/installed-cyclone-rule"
 fi
 
 for build in debug release; do

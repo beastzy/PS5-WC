@@ -32,10 +32,9 @@ controls, and Foot for the terminal shortcut. Then run:
 
 ## Session registration
 
-After installing, sign out and choose **PS5-WC** from the session picker.
+After installing, sign out and choose **PS5-WC Beta** from the session picker.
 The entry is normally installed under `/usr/share/wayland-sessions`.
-The installer reuses an existing PS5-WC entry that launches this checkout
-under the older `console-de-wayland` session ID.
+The beta uses the session ID `ps5-wc-beta` so you can keep your stable session installed.
 
 - Preview system changes with `./install.sh --dry-run`.
 - Use `--session-id ID` to choose the entry filename.
@@ -45,9 +44,15 @@ under the older `console-de-wayland` session ID.
 To run from an active local TTY, use `./start --tty`. To open in an existing
 desktop, use `./start --nested`.
 
+## SDDM login theme
+
+When SDDM is installed, the beta installer offers the PS5-WC theme to everyone at the login screen. Use `./install.sh --no-sddm-theme` for the desktop session alone. Use `./install.sh --sddm-theme` to request SDDM and its theme dependencies explicitly. Choosing SDDM as the system display manager is a separate distribution setting. On machines using GDM, PS5-WC Beta still appears in the GDM session picker.
+
 ## Update or remove
 
-Pull the new commits and run `./install.sh --skip-deps`. Run the installer
+The installer records the upstream repository, branch and installed commit. In a native PS5-WC session the first check runs after 30 seconds, then every six hours. An available update appears in **Control Center → Notifications**. Offline checks retry after 15 minutes. You can also run `./bin/ps5-wc-updates check` from the checkout. Detached-commit installations have no branch to follow.
+
+From the installed branch, run `git pull --ff-only` and then `./install.sh --skip-deps`. Run the installer
 without that option when the update requires new packages.
 
 From another desktop or a local TTY, run this in the installed checkout:

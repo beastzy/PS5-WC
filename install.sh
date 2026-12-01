@@ -2,6 +2,7 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+theme=auto
 skip_deps=false
 dry_run=false
 profile=--release
@@ -12,6 +13,8 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --sddm-theme) theme=yes ;;
+        --no-sddm-theme) theme=no ;;
         --skip-deps) skip_deps=true ;;
         --debug) profile= ;;
         --dry-run) dry_run=true ;;
@@ -21,7 +24,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --help|-h)
-            printf '%s\n' 'Usage: ./install.sh [--skip-deps] [--debug] [--dry-run] [--session-id ID]'
+            printf '%s\n' 'Usage: ./install.sh [--skip-deps] [--debug] [--dry-run] [--session-id ID] [--sddm-theme | --no-sddm-theme]'
             exit 0
             ;;
         *) die "Unknown option: $1" ;;
@@ -36,17 +39,7 @@ done
 
 [ "$(id -u)" -ne 0 ] || die 'Run ./install.sh as your regular user. It uses sudo for system changes.'
 
-session_dir=${PS5_WC_SESSION_DIR:-/usr/share/wayland-sessions}
-if [ -z "$session_id" ]; then
-    session_id=ps5-wc
-    # Reuse the ID of an existing PS5-WC entry for this checkout.
-    previous="$session_dir/console-de-wayland.desktop"
-    if [ ! -e "$session_dir/ps5-wc.desktop" ] && [ -r "$previous" ] &&
-        grep -Fxq 'Name=PS5-WC' "$previous" &&
-        grep -Fxq "Exec=\"$root/start\" --session-picker" "$previous"; then
-        session_id=console-de-wayland
-    fi
-fi
+: "${session_id:=ps5-wc-beta}"
 "$root/install-session" --session-id "$session_id" --print >/dev/null
 
 run() {
@@ -60,6 +53,10 @@ run() {
     fi
 }
 
+if [ "$theme" = auto ]; then
+    if command -v sddm >/dev/null 2>&1; then theme=yes; else theme=no; fi
+fi
+
 install_dependencies() {
     [ -r /etc/os-release ] || die 'Cannot detect your distribution. See README.md and use --skip-deps.'
     ID=
@@ -69,29 +66,35 @@ install_dependencies() {
     for family in "$ID" $ID_LIKE; do
         case "$family" in
             arch|cachyos|manjaro|endeavouros)
+                set --
+                if [ "$theme" = yes ]; then set -- sddm qt6-declarative qt6-svg; fi
                 run sudo pacman -S --needed --noconfirm base-devel curl ca-certificates \
                     wayland libxkbcommon systemd-libs libdrm libdisplay-info mesa libglvnd libinput seatd \
                     libevdev pixman sdl3 libsndfile cairo pango glib2 gtk3 gdk-pixbuf2 librsvg \
-                    xorg-xwayland python libpulse playerctl foot desktop-file-utils ffmpeg mpv
+                    xorg-xwayland python libpulse playerctl foot desktop-file-utils ffmpeg mpv git "$@"
                 return
                 ;;
             debian|ubuntu|linuxmint|pop)
+                set --
+                if [ "$theme" = yes ]; then set -- sddm qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript libqt6svg6; fi
                 run sudo apt-get update
                 run sudo apt-get install -y build-essential pkg-config curl ca-certificates \
                     libwayland-dev libxkbcommon-dev libudev-dev libdrm-dev libdisplay-info-dev libgbm-dev libegl-dev \
                     libgles-dev libinput-dev libseat-dev libevdev-dev libpixman-1-dev libsdl3-dev \
                     libsndfile1-dev libcairo2-dev libpango1.0-dev libglib2.0-dev libgtk-3-dev \
                     libgdk-pixbuf-2.0-dev \
-                    librsvg2-dev xwayland python3 pulseaudio-utils playerctl foot desktop-file-utils ffmpeg mpv
+                    librsvg2-dev xwayland python3 pulseaudio-utils playerctl foot desktop-file-utils ffmpeg mpv git "$@"
                 return
                 ;;
             fedora|nobara)
+                set --
+                if [ "$theme" = yes ]; then set -- sddm qt6-qtdeclarative qt6-qtsvg; fi
                 run sudo dnf install -y gcc pkgconf-pkg-config curl ca-certificates \
                     wayland-devel libxkbcommon-devel systemd-devel libdrm-devel libdisplay-info-devel mesa-libgbm-devel \
                     libglvnd-devel libinput-devel libseat-devel libevdev-devel pixman-devel \
                     SDL3-devel libsndfile-devel cairo-devel pango-devel glib2-devel gtk3-devel \
                     gdk-pixbuf2-devel librsvg2-devel xorg-x11-server-Xwayland python3 \
-                    pulseaudio-utils playerctl foot desktop-file-utils ffmpeg-free mpv
+                    pulseaudio-utils playerctl foot desktop-file-utils ffmpeg-free mpv git "$@"
                 return
                 ;;
         esac
@@ -122,6 +125,10 @@ if ! "$dry_run"; then
 fi
 if ! "$skip_deps"; then install_dependencies; fi
 
+if [ "$theme" = yes ] && ! "$dry_run" && ! command -v sddm-greeter-qt6 >/dev/null 2>&1; then
+    die 'The login theme requires the Qt 6 SDDM greeter (SDDM 0.21+). Install it, or use --no-sddm-theme.'
+fi
+
 export PATH="$HOME/.cargo/bin:$PATH"
 if ! rust_available; then
     if "$dry_run"; then
@@ -141,8 +148,15 @@ set -- --locked --target-dir "$root/rust/target"
 if [ -n "$profile" ]; then set -- "$@" "$profile"; fi
 run "$root/build-rust" "$@"
 run "$root/install-session" --session-id "$session_id"
+if [ "$theme" = yes ]; then
+    run "$root/bin/ps5-wc-sddm-theme" install
+fi
 rule=70-ps5-wc-cyclone.rules
 if ! cmp -s "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"; then
+    if [ ! -e "/etc/udev/rules.d/$rule" ]; then
+        run mkdir -p "$root/state"
+        run touch "$root/state/installed-cyclone-rule"
+    fi
     run sudo install -Dm644 -- "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"
     run sudo udevadm control --reload-rules
     for product in 100b 0575; do
@@ -151,6 +165,8 @@ if ! cmp -s "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"; then
     done
 fi
 
+run "$root/bin/ps5-wc-updates" configure
+
 if ! "$dry_run"; then
-    printf '\nSign out and select PS5-WC in GDM or SDDM.\n'
+    printf '\nSign out and select PS5-WC Beta in GDM or SDDM.\n'
 fi

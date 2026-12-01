@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Install the beta greeter into SDDM's system-readable theme directory."""
+import argparse
+import configparser
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("install", "uninstall"))
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    source = root / "sddm/ps5-wc"
+    owner = f"# Installed by {root}"
+    dropin = Path("/etc/sddm.conf.d/zz-ps5-wc-beta.conf")
+    config = configparser.ConfigParser(strict=False, interpolation=None)
+    files = sorted(Path("/usr/lib/sddm/sddm.conf.d").glob("*.conf"))
+    files += sorted(dropin.parent.glob("*.conf"))
+    config.read([*files, "/etc/sddm.conf"])
+    directory = Path(config.get("Theme", "ThemeDir", fallback="/usr/share/sddm/themes"))
+    if not directory.is_absolute():
+        parser.exit(1, "SDDM ThemeDir must be an absolute path.\n")
+    dest = directory / "ps5-wc"
+    marker = dest / ".ps5-wc-install"
+    settings = owner + "\n[Theme]\nCurrent=ps5-wc\n"
+
+    def run(*command):
+        if args.dry_run:
+            print("Would run:", *command)
+        else:
+            subprocess.run(["sudo", *command], check=True)
+
+    install = args.action == "install"
+    if dropin.is_symlink() or (dropin.exists() and dropin.read_text() != settings):
+        if install:
+            parser.exit(1, f"Another installation or custom settings own {dropin}.\n")
+        print(f"Preserved custom theme configuration and assets at {dropin} and {dest}.")
+        return
+    if not install and dropin.exists():
+        run("rm", "-f", "--", dropin)
+    if dest.is_symlink() or (dest.exists() and
+            (not marker.is_file() or marker.is_symlink() or marker.read_text().splitlines()[:1] != [owner])):
+        if install:
+            parser.exit(1, f"Another installation owns {dest}.\n")
+        return
+    old_files = set(marker.read_text().splitlines()[1:]) if marker.is_file() else set()
+    if any(Path(name).is_absolute() or ".." in Path(name).parts or not name for name in old_files):
+        parser.exit(1, f"Invalid file list in {marker}.\n")
+    new_files = set()
+    if install:
+        if not (source / "Main.qml").is_file() or not (source / "metadata.desktop").is_file():
+            parser.exit(1, f"Incomplete theme in {source}.\n")
+        new_files = {str(f.relative_to(source)) for f in source.rglob("*") if f.is_file()}
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest"
+            manifest.write_text(owner + "\n" + "\n".join(sorted(old_files | new_files)) + "\n")
+            run("install", "-Dm644", "--", manifest, marker)
+            for name in sorted(new_files):
+                run("install", "-Dm644", "--", source / name, dest / name)
+            manifest.write_text(owner + "\n" + "\n".join(sorted(new_files)) + "\n")
+            run("install", "-m644", "--", manifest, marker)
+            conf = Path(tmp) / "theme.conf"
+            conf.write_text(settings)
+            run("install", "-Dm644", "--", conf, dropin)
+        if not args.dry_run:
+            config.read([*sorted(dropin.parent.glob("*.conf")), "/etc/sddm.conf"])
+            if config.get("Theme", "Current", fallback="") != "ps5-wc":
+                print("SDDM has a higher-priority Current setting. Select ps5-wc in your login screen settings.")
+    parents = set()
+    for name in sorted(old_files - new_files):
+        path = dest / name
+        if path.is_file():
+            run("rm", "-f", "--", path)
+        parents.update(parent for parent in path.parents if dest in parent.parents)
+    if not install and marker.exists():
+        run("rm", "-f", "--", marker)
+        parents.add(dest)
+    for parent in sorted(parents, key=lambda p: len(p.parts), reverse=True):
+        if parent.is_dir():
+            run("rmdir", "--ignore-fail-on-non-empty", "--", parent)
+
+
+if __name__ == "__main__":
+    main()

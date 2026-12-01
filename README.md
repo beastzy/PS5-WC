@@ -16,6 +16,12 @@ or in nested preview mode.
 
 ![PS5-WC Games dashboard with the Silksong tile selected](docs/media/games.png)
 
+## Beta login experience
+
+The SDDM theme opens on a profile picker with an animated background. Select a Linux user, enter the account password, and choose a desktop session. The theme applies to the machine’s SDDM login screen, including when signing into another desktop.
+
+![PS5-WC beta login screen preview](docs/media/beta-login.png)
+
 ## Demos and screenshots
 
 These demos were captured from the Rust build in a nested Wayland session.
@@ -45,12 +51,12 @@ Full-resolution MP4s are also available for download
 Clone the repository into a directory owned by the user who will run PS5-WC.
 
 ```sh
-git clone https://github.com/beastzy/PS5-WC.git
-cd PS5-WC
+git clone --branch beta https://github.com/beastzy/PS5-WC.git PS5-WC-beta
+cd PS5-WC-beta
 ./install.sh
 ```
 
-The installer sets up dependencies, builds PS5-WC, and adds **PS5-WC** to
+The beta installer sets up dependencies, builds PS5-WC, and adds **PS5-WC Beta** to
 GDM and SDDM. Sign out and choose it in your login manager. Run
 `./install.sh --dry-run` to preview the installation steps.
 

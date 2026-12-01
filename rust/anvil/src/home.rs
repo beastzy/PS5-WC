@@ -12,6 +12,7 @@ mod scene;
 mod search_keyboard;
 mod services;
 mod status;
+mod updates;
 mod visual;
 
 use std::{
@@ -1711,6 +1712,7 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     state.home.audio = Some(Audio::start(&state.home.root));
     state.home.set_audio_active(active);
     status::monitor(state);
+    updates::install(state);
     services::install(state);
     hubs::install(state);
     crate::recording::install(state);
