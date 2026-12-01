@@ -3,6 +3,7 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 theme=auto
+theme_only=false
 skip_deps=false
 dry_run=false
 profile=--release
@@ -14,6 +15,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --sddm-theme) theme=yes ;;
+        --sddm-theme-only) theme_only=true ;;
         --no-sddm-theme) theme=no ;;
         --skip-deps) skip_deps=true ;;
         --debug) profile= ;;
@@ -24,7 +26,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --help|-h)
-            printf '%s\n' 'Usage: ./install.sh [--skip-deps] [--debug] [--dry-run] [--session-id ID] [--sddm-theme | --no-sddm-theme]'
+            printf '%s\n' 'Usage: ./install.sh [--skip-deps] [--debug] [--dry-run] [--session-id ID] [--sddm-theme | --no-sddm-theme | --sddm-theme-only]'
             exit 0
             ;;
         *) die "Unknown option: $1" ;;
@@ -53,6 +55,11 @@ run() {
     fi
 }
 
+if "$theme_only"; then
+    [ "$theme" != no ] || die 'Choose either --sddm-theme-only or --no-sddm-theme.'
+    theme=yes
+fi
+
 if [ "$theme" = auto ]; then
     if command -v sddm >/dev/null 2>&1; then theme=yes; else theme=no; fi
 fi
@@ -68,27 +75,49 @@ install_dependencies() {
             arch|cachyos|manjaro|endeavouros)
                 set --
                 if [ "$theme" = yes ]; then set -- sddm qt6-declarative qt6-svg; fi
+                if "$theme_only"; then
+                    run sudo pacman -S --needed --noconfirm base-devel python sdl3 "$@"
+                    return
+                fi
                 run sudo pacman -S --needed --noconfirm base-devel curl ca-certificates \
                     wayland libxkbcommon systemd-libs libdrm libdisplay-info mesa libglvnd libinput seatd \
                     libevdev pixman sdl3 libsndfile cairo pango glib2 gtk3 gdk-pixbuf2 librsvg \
-                    xorg-xwayland python libpulse playerctl foot desktop-file-utils ffmpeg mpv git "$@"
+                    xorg-xwayland python libpulse playerctl foot desktop-file-utils ffmpeg mpv git "$@" ||
+                    die 'APT could not install all dependencies. Check the error above. To install only the login theme, rerun with --sddm-theme-only.'
                 return
                 ;;
             debian|ubuntu|linuxmint|pop)
                 set --
-                if [ "$theme" = yes ]; then set -- sddm qt6-base-dev qt6-declarative-dev qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript libqt6svg6; fi
+                if [ "$theme" = yes ]; then
+                    if [ "$ID" = debian ] && [ "${VERSION_ID:-}" = 12 ]; then
+                        die 'Debian 12 ships Qt 5 SDDM. The PS5-WC theme requires the Qt 6 greeter and SDL3 provided by Debian 13 or later.'
+                    fi
+                    set -- sddm qt6-base-dev qt6-declarative-dev qml6-module-qtquick \
+                        qml6-module-qtquick-controls qml6-module-qtquick-templates \
+                        qml6-module-qtquick-window qml6-module-qtqml-workerscript libqt6svg6
+                fi
                 run sudo apt-get update
+                if "$theme_only"; then
+                    run sudo apt-get install -y build-essential pkg-config python3 libsdl3-dev "$@" ||
+                        die 'APT could not install SDDM or a theme dependency. Check the APT error above.'
+                    return
+                fi
                 run sudo apt-get install -y build-essential pkg-config curl ca-certificates \
                     libwayland-dev libxkbcommon-dev libudev-dev libdrm-dev libdisplay-info-dev libgbm-dev libegl-dev \
                     libgles-dev libinput-dev libseat-dev libevdev-dev libpixman-1-dev libsdl3-dev \
                     libsndfile1-dev libcairo2-dev libpango1.0-dev libglib2.0-dev libgtk-3-dev \
                     libgdk-pixbuf-2.0-dev \
-                    librsvg2-dev xwayland python3 pulseaudio-utils playerctl foot desktop-file-utils ffmpeg mpv git "$@"
+                    librsvg2-dev xwayland python3 pulseaudio-utils playerctl foot desktop-file-utils ffmpeg mpv git "$@" ||
+                    die 'APT could not install all dependencies. Check the error above. To install only the login theme, rerun with --sddm-theme-only.'
                 return
                 ;;
             fedora|nobara)
                 set --
                 if [ "$theme" = yes ]; then set -- sddm gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg; fi
+                if "$theme_only"; then
+                    run sudo dnf install -y pkgconf-pkg-config python3 SDL3-devel "$@"
+                    return
+                fi
                 run sudo dnf install -y gcc pkgconf-pkg-config curl ca-certificates \
                     wayland-devel libxkbcommon-devel systemd-devel libdrm-devel libdisplay-info-devel mesa-libgbm-devel \
                     libglvnd-devel libinput-devel libseat-devel libevdev-devel pixman-devel \
@@ -127,6 +156,14 @@ if ! "$skip_deps"; then install_dependencies; fi
 
 if [ "$theme" = yes ] && ! "$dry_run" && ! command -v sddm-greeter-qt6 >/dev/null 2>&1; then
     die 'The login theme requires the Qt 6 SDDM greeter (SDDM 0.21+). Install it, or use --no-sddm-theme.'
+fi
+
+if "$theme_only"; then
+    run "$root/bin/ps5-wc-sddm-theme" install
+    if ! "$dry_run"; then
+        printf 'Theme installed. It appears when SDDM is the active login manager.\n'
+    fi
+    exit 0
 fi
 
 export PATH="$HOME/.cargo/bin:$PATH"

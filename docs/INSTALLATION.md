@@ -48,7 +48,11 @@ desktop, use `./start --nested`.
 
 When SDDM is installed, the beta installer offers the PS5-WC theme to everyone at the login screen. Use `./install.sh --no-sddm-theme` for the desktop session alone. Use `./install.sh --sddm-theme` to request SDDM and its theme dependencies explicitly. Choosing SDDM as the system display manager is a separate distribution setting. On machines using GDM, PS5-WC Beta still appears in the GDM session picker.
 
-On Debian, after installing the theme with `./install.sh --sddm-theme`,
+Use `./install.sh --sddm-theme-only` to install the theme and SDDM without
+rebuilding PS5-WC. On Debian, the theme requires Debian 13 or later for a
+Qt 6 SDDM greeter and SDL3.
+
+After installing the theme on Debian,
 run `sudo dpkg-reconfigure sddm` in the guest and select **sddm**.
 Reboot the guest when ready. At the SDDM screen, select **PS5-WC Beta**
 from the session picker.
