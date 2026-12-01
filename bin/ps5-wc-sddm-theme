@@ -14,6 +14,13 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     source = root / "sddm/ps5-wc"
+    sounds = {
+        "audio/music.mp3": "PS5_Home_Menu.mp3",
+        "audio/move.mp3": "PS5_Change.mp3",
+        "audio/select.mp3": "PS5_Select.mp3",
+        "audio/back.mp3": "Cancel.mp3",
+        "audio/dialog.mp3": "Open Dialog.mp3",
+    }
     owner = f"# Installed by {root}"
     dropin = Path("/etc/sddm.conf.d/zz-ps5-wc-beta.conf")
     config = configparser.ConfigParser(strict=False, interpolation=None)
@@ -53,21 +60,25 @@ def main():
     if install:
         if not (source / "Main.qml").is_file() or not (source / "metadata.desktop").is_file():
             parser.exit(1, f"Incomplete theme in {source}.\n")
-        new_files = {str(f.relative_to(source)) for f in source.rglob("*") if f.is_file()}
+        files = {str(f.relative_to(source)): f for f in source.rglob("*") if f.is_file()}
+        files.update({name: root / "assets/sfx" / filename for name, filename in sounds.items()})
+        for file in files.values():
+            if not file.is_file():
+                parser.exit(1, f"Missing SDDM theme asset: {file}\n")
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp) / "controller"
             if args.dry_run:
-                print("Would build the Qt 6 controller plugin with SDL3.")
+                print("Would build the Qt 6 controller and sound plugin.")
             else:
                 subprocess.run(["sh", root / "sddm/controller/build", build], check=True)
             plugin = "controller/libps5wccontroller.so"
-            new_files.add(plugin)
+            files[plugin] = build / Path(plugin).name
+            new_files = set(files)
             manifest = Path(tmp) / "manifest"
             manifest.write_text(owner + "\n" + "\n".join(sorted(old_files | new_files)) + "\n")
             run("install", "-Dm644", "--", manifest, marker)
             for name in sorted(new_files):
-                file = build / Path(name).name if name == plugin else source / name
-                run("install", "-Dm644", "--", file, dest / name)
+                run("install", "-Dm644", "--", files[name], dest / name)
             manifest.write_text(owner + "\n" + "\n".join(sorted(new_files)) + "\n")
             run("install", "-m644", "--", manifest, marker)
             conf = Path(tmp) / "theme.conf"

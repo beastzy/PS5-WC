@@ -105,15 +105,8 @@ def apply_update(expected):
     subprocess.run(["git", "merge", "--ff-only", expected], cwd=ROOT, check=True)
     theme = Path("/etc/sddm.conf.d/zz-ps5-wc-beta.conf")
     own_theme = theme.is_file() and theme.read_text().splitlines()[:1] == [f"# Installed by {ROOT}"]
-    options = ["--sddm-theme" if own_theme else "--no-sddm-theme"]
-    boot_manifest = Path("/usr/share/plymouth/themes/ps5-wc/.ps5-wc-boot")
-    if boot_manifest.is_file() and json.loads(boot_manifest.read_text()).get("checkout") == str(ROOT):
-        boot_changes = git("diff", "--quiet", source["commit"], expected, "--", "boot/",
-                           "bin/ps5-wc-boot", "assets/ui/settings_startup_gradient.png",
-                           "assets/sfx/PS5_Home_Menu.mp3", check=False)
-        if boot_changes.returncode != 0:
-            options.append("--boot-intro")
-    return subprocess.run([ROOT / "install.sh", *options], cwd=ROOT).returncode
+    option = "--sddm-theme" if own_theme else "--no-sddm-theme"
+    return subprocess.run([ROOT / "install.sh", option], cwd=ROOT).returncode
 
 
 def answer(prompt):

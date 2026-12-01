@@ -16,9 +16,25 @@ Rectangle {
     property string profilePortrait: ""
     property Item entryField: password
     property bool keyboardSubmitted: false
+    property bool loginComplete: false
+    readonly property bool controllerEnabled: typeof config !== "undefined" && config.boolValue("ControllerEnabled")
+    readonly property bool audioEnabled: typeof config !== "undefined" && config.boolValue("AudioEnabled")
     property date now: new Date()
 
+    function cue(name) {
+        if (controller.item) controller.item.cue(name)
+    }
+
+    function moveProfile(direction) {
+        const next = Math.max(0, Math.min(users.count, selection + direction))
+        if (next === selection) return
+        selection = next
+        cue("move")
+    }
+
     function choose(index, useKeyboard = false) {
+        loginComplete = false
+        cue("select")
         selection = index
         const profile = index > 0 ? users.itemAt(index - 1) : null
         loginName = profile ? profile.login : ""
@@ -34,8 +50,9 @@ Rectangle {
         else entryField.forceActiveFocus()
         hidePlatformKeyboard()
     }
-    function back() {
+    function back(withSound = true) {
         if (busy) return
+        if (withSound) cue("back")
         password.clear()
         manual.clear()
         signing = false
@@ -74,6 +91,7 @@ Rectangle {
         const name = loginName || manual.text.trim()
         if (!name || busy || sessions.currentIndex < 0) return
         keyboardSubmitted = keyboard.activeFocus
+        if (!keyboardSubmitted) cue("select")
         busy = true
         error = ""
         sddm.login(name, password.text, sessions.currentIndex)
@@ -104,8 +122,8 @@ Rectangle {
             if (action === "select") keyboard.activate()
         } else {
             if (action === "down") sessions.forceActiveFocus()
-            if (action === "left") selection = Math.max(0, selection - 1)
-            if (action === "right") selection = Math.min(users.count, selection + 1)
+            if (action === "left") moveProfile(-1)
+            if (action === "right") moveProfile(1)
             if (action === "select") choose(selection, true)
         }
     }
@@ -119,10 +137,12 @@ Rectangle {
         id: controller
         // The installed theme contains the compiled plugin. Source previews
         // can also run without it.
-        source: typeof config !== "undefined" && config.boolValue("ControllerEnabled")
-                ? "ControllerBridge.qml" : ""
-        onLoaded: item.active = Qt.binding(() => root.Window.window !== null
-                                                  && root.Window.window.active)
+        source: root.controllerEnabled || root.audioEnabled ? "ControllerBridge.qml" : ""
+        onLoaded: {
+            item.active = Qt.binding(() => root.Window.window !== null && root.Window.window.active)
+            item.controllerEnabled = Qt.binding(() => root.controllerEnabled)
+            item.audioEnabled = Qt.binding(() => root.audioEnabled && !root.loginComplete)
+        }
     }
     Connections {
         target: controller.item
@@ -133,10 +153,12 @@ Rectangle {
         function onLoginSucceeded() {
             // Some display servers retain the greeter during the session handoff.
             // Clear its pending state so it can be reused if the session exits.
+            root.loginComplete = true
             root.busy = false
-            root.back()
+            root.back(false)
         }
         function onLoginFailed() {
+            root.cue("dialog")
             root.busy = false
             root.error = qsTr("Sign-in failed. Try again.")
             if (root.keyboardSubmitted) keyboard.forceActiveFocus()
@@ -171,8 +193,8 @@ Rectangle {
             anchors.fill: parent
             focus: true
             activeFocusOnTab: true
-            Keys.onLeftPressed: root.selection = Math.max(0, root.selection - 1)
-            Keys.onRightPressed: root.selection = Math.min(users.count, root.selection + 1)
+            Keys.onLeftPressed: root.moveProfile(-1)
+            Keys.onRightPressed: root.moveProfile(1)
             Keys.onReturnPressed: root.choose(root.selection)
             Keys.onEnterPressed: root.choose(root.selection)
             Keys.onSpacePressed: root.choose(root.selection)
@@ -303,6 +325,8 @@ Rectangle {
                 onErase: root.editField("", true)
                 onConfirm: root.confirmKeyboard()
                 onBack: root.back()
+                onNavigated: root.cue("move")
+                onActivated: root.cue("select")
             }
             Text {
                 visible: text.length > 0
@@ -341,6 +365,7 @@ Rectangle {
             textRole: "name"
             currentIndex: sessionModel.lastIndex >= 0 && sessionModel.lastIndex < count ? sessionModel.lastIndex : (count ? 0 : -1)
             enabled: !root.busy
+            onCurrentIndexChanged: if (activeFocus) root.cue("move")
             Accessible.name: qsTr("Desktop session")
             Keys.onUpPressed: event => {
                 if (popup.opened) event.accepted = false

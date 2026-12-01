@@ -68,35 +68,14 @@ The symbol layout and Shift are on the bottom row. Choose **Sign In** to
 submit. You can also type directly in the password field.
 The controller must already be paired or plugged in and accessible to the
 active SDDM seat. For `--skip-deps`, provide the Qt 6 QML development tools,
-SDL3 development files, pkg-config, and a C++17 compiler.
+SDL3 and libsndfile development files, pkg-config, and a C++17 compiler.
 
-## Play Welcome at system startup
-
-Enable the boot intro on a systemd machine that uses Plymouth and SDDM.
-
-```sh
-./install.sh --sddm-theme --boot-intro
-```
-
-This selects the PS5-WC Plymouth theme, rebuilds the initramfs, and enables
-the boot service. When the installer detects GRUB, it adds a removable
-configuration file for `splash` if needed. With another bootloader, add
-`splash` yourself if `splash` or Fedora’s `rhgb` is missing.
-After rebooting, the Welcome animation and music play together, then SDDM
-shows the profile picker. Select **PS5-WC Beta** to open the
-dashboard directly. SDDM remembers the selected session.
-
-Boot audio uses ALSA before the desktop audio server starts. It defaults to
-`sysdefault`. To use another device, set `PS5_WC_BOOT_AUDIO_DEVICE` in
-`/etc/ps5-wc-boot.conf` to an ALSA device name from `aplay -L`. If boot audio
-is unavailable, the animation still plays. Devices routed only through the
-desktop audio server may be silent during boot.
-
-If the animation skips, run `./bin/ps5-wc-boot status` to see whether the
-service is installed, the kernel splash flag is active, and the intro ran.
-
-To restore the previous boot theme, run `./bin/ps5-wc-boot uninstall`. The
-full PS5-WC uninstaller also removes the boot intro if this checkout owns it.
+The SDDM theme plays background music and navigation sounds while the
+greeter is active. It uses the audio device available to the login seat.
+Set `AudioEnabled=false` in the theme’s `theme.conf.user` to mute it.
+Signing into PS5-WC from SDDM opens the dashboard. Updating removes the
+retired PS5-WC boot intro and restores the previous boot theme when this
+checkout installed it.
 
 ## Update or remove
 

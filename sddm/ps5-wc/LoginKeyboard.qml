@@ -13,6 +13,8 @@ FocusScope {
     signal erase()
     signal confirm()
     signal back()
+    signal navigated()
+    signal activated()
 
     readonly property var rows: {
         const keys = (symbols
@@ -51,7 +53,11 @@ FocusScope {
     function move(horizontal, vertical) {
         const nextRow = Math.max(0, Math.min(rows.length - 1, row + vertical))
         if (nextRow === row) {
-            column = Math.max(0, Math.min(rows[row].length - 1, column + horizontal))
+            const nextColumn = Math.max(0, Math.min(rows[row].length - 1, column + horizontal))
+            if (nextColumn !== column) {
+                column = nextColumn
+                navigated()
+            }
             return
         }
         const current = keyRow(row).keyAt(column)
@@ -69,10 +75,12 @@ FocusScope {
         }
         column = nearest
         row = nextRow
+        navigated()
     }
 
     function activate() {
         const key = rows[row][column]
+        activated()
         switch (key.kind) {
         case "symbols":
             symbols = !symbols

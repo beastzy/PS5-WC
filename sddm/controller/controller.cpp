@@ -1,7 +1,14 @@
+#include <QFile>
 #include <QTimer>
+#include <QUrl>
 #include <QQmlExtensionPlugin>
 #include <qqml.h>
 #include <SDL3/SDL.h>
+#include <sndfile.h>
+
+#include <algorithm>
+#include <array>
+#include <vector>
 
 class Controller : public QObject {
     Q_OBJECT
@@ -77,6 +84,185 @@ private:
     bool initialized = false;
 };
 
+class GreeterAudio : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QUrl directory MEMBER directory)
+    Q_PROPERTY(bool active READ isActive WRITE setActive NOTIFY activeChanged)
+    Q_PROPERTY(bool playing READ isPlaying NOTIFY playingChanged)
+public:
+    explicit GreeterAudio(QObject *parent = nullptr) : QObject(parent) {
+        connect(&timer, &QTimer::timeout, this, &GreeterAudio::pump);
+    }
+
+    ~GreeterAudio() override { close(); }
+
+    bool isActive() const { return active; }
+    bool isPlaying() const { return music != nullptr; }
+
+    void setActive(bool enabled) {
+        if (active == enabled)
+            return;
+        active = enabled;
+        attempts = 0;
+        if (active)
+            timer.start(1);
+        else
+            close();
+        emit activeChanged();
+    }
+
+    Q_INVOKABLE void cue(const QString &name) {
+        if (!device)
+            return;
+        for (const auto &effect : effects) {
+            if (name != QLatin1String(effect.name) || !effect.stream)
+                continue;
+            SDL_ClearAudioStream(effect.stream);
+            SDL_PutAudioStreamData(effect.stream, effect.samples.data(),
+                                   int(effect.samples.size() * sizeof(float)));
+            SDL_FlushAudioStream(effect.stream);
+            return;
+        }
+    }
+
+signals:
+    void activeChanged();
+    void playingChanged();
+
+private:
+    struct Effect {
+        const char *name;
+        float gain;
+        SDL_AudioStream *stream = nullptr;
+        std::vector<float> samples;
+    };
+
+    SNDFILE *open(const char *name, SF_INFO &info) const {
+        const auto path = QFile::encodeName(directory.resolved(QUrl(QString::fromUtf8(name))).toLocalFile());
+        return sf_open(path.constData(), SFM_READ, &info);
+    }
+
+    SDL_AudioStream *stream(const SF_INFO &info, float gain) {
+        SDL_AudioSpec spec{SDL_AUDIO_F32, info.channels, info.samplerate};
+        auto *result = SDL_CreateAudioStream(&spec, nullptr);
+        if (result && !SDL_BindAudioStream(device, result)) {
+            SDL_DestroyAudioStream(result);
+            return nullptr;
+        }
+        if (result)
+            SDL_SetAudioStreamGain(result, gain);
+        return result;
+    }
+
+    bool connectDevice() {
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+            return false;
+        ownsAudio = true;
+        device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
+        if (device || SDL_getenv("SDL_AUDIO_DRIVER"))
+            return device != 0;
+
+        // A greeter may have direct seat access to ALSA before a user audio server exists.
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        ownsAudio = false;
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "alsa");
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+            return false;
+        ownsAudio = true;
+        device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
+        return device != 0;
+    }
+
+    bool start() {
+        if (!connectDevice())
+            return false;
+        SF_INFO info{};
+        track = open("music.mp3", info);
+        if (!track || info.channels < 1 || info.channels > 2)
+            return false;
+        music = stream(info, 0.46f);
+        if (!music)
+            return false;
+        channels = info.channels;
+
+        for (auto &effect : effects) {
+            const auto filename = QByteArray(effect.name) + ".mp3";
+            SF_INFO cueInfo{};
+            auto *file = open(filename.constData(), cueInfo);
+            if (!file)
+                continue;
+            if (cueInfo.channels > 0 && cueInfo.channels <= 2 && cueInfo.frames > 0) {
+                const auto frames = std::min(cueInfo.frames, sf_count_t(cueInfo.samplerate));
+                effect.samples.resize(size_t(frames * cueInfo.channels));
+                const auto read = sf_readf_float(file, effect.samples.data(), frames);
+                effect.samples.resize(size_t(read * cueInfo.channels));
+                if (!effect.samples.empty())
+                    effect.stream = stream(cueInfo, effect.gain);
+            }
+            sf_close(file);
+        }
+        emit playingChanged();
+        return true;
+    }
+
+    void pump() {
+        if (!music) {
+            if (!start()) {
+                close();
+                if (++attempts < 8)
+                    timer.start(400);
+                return;
+            }
+            timer.start(24);
+        }
+        while (SDL_GetAudioStreamQueued(music) >= 0 &&
+               SDL_GetAudioStreamQueued(music) < int(buffer.size() * sizeof(float))) {
+            auto frames = sf_readf_float(track, buffer.data(), buffer.size() / channels);
+            if (frames == 0 && sf_seek(track, 0, SEEK_SET) == 0)
+                frames = sf_readf_float(track, buffer.data(), buffer.size() / channels);
+            if (frames <= 0 || !SDL_PutAudioStreamData(music, buffer.data(), int(frames * channels * sizeof(float))))
+                break;
+        }
+    }
+
+    void close() {
+        timer.stop();
+        for (auto &effect : effects) {
+            SDL_DestroyAudioStream(effect.stream);
+            effect.stream = nullptr;
+        }
+        if (music) {
+            SDL_DestroyAudioStream(music);
+            music = nullptr;
+            emit playingChanged();
+        }
+        if (track) {
+            sf_close(track);
+            track = nullptr;
+        }
+        if (device) {
+            SDL_CloseAudioDevice(device);
+            device = 0;
+        }
+        if (ownsAudio) {
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            ownsAudio = false;
+        }
+    }
+
+    QUrl directory;
+    QTimer timer;
+    SDL_AudioDeviceID device = 0;
+    SDL_AudioStream *music = nullptr;
+    SNDFILE *track = nullptr;
+    std::array<float, 4096> buffer{};
+    std::array<Effect, 4> effects{{{"move", 2.2f}, {"select", 1.45f}, {"back", 1.45f}, {"dialog", 1.45f}}};
+    int channels = 0;
+    int attempts = 0;
+    bool active = false;
+    bool ownsAudio = false;
+};
+
 class ControllerPlugin : public QQmlExtensionPlugin {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID QQmlExtensionInterface_iid)
@@ -84,6 +270,7 @@ public:
     using QQmlExtensionPlugin::QQmlExtensionPlugin;
     void registerTypes(const char *uri) override {
         qmlRegisterType<Controller>(uri, 1, 0, "Controller");
+        qmlRegisterType<GreeterAudio>(uri, 1, 0, "GreeterAudio");
     }
 };
 

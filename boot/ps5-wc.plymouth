@@ -1,8 +1,0 @@
-[Plymouth Theme]
-Name=PS5-WC
-Description=PS5-WC startup animation
-ModuleName=script
-
-[script]
-ImageDir=/usr/share/plymouth/themes/ps5-wc
-ScriptFile=/usr/share/plymouth/themes/ps5-wc/ps5-wc.script
