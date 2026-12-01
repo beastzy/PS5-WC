@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Remember an install's Git source and check its exact upstream branch."""
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,7 @@ def configure():
     elif ":" not in url and not Path(url).is_absolute():
         url = str((ROOT / url).resolve())
 
-    source = dict(url=url, ref=ref, commit=git("rev-parse", "--verify", "HEAD").stdout.strip())
+    source = dict(url=url, ref=ref, local_branch=branch, commit=git("rev-parse", "--verify", "HEAD").stdout.strip())
     SOURCE.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=SOURCE.parent, delete=False) as dest:
         try:
@@ -58,29 +59,77 @@ def disable(reason):
     return 0
 
 
-def check(quiet):
-    source = json.loads(SOURCE.read_text())
-    ref, installed = source["ref"], source["commit"]
+def remote_tip(source):
+    ref = source["ref"]
     rows = git("ls-remote", "--exit-code", "--refs", "--", source["url"], ref).stdout.splitlines()
     tip = next((sha for sha, name in (line.split("\t", 1) for line in rows) if name == ref), None)
     if tip is None:
         raise ValueError("upstream branch unavailable")
-    branch = ref.removeprefix("refs/heads/")
+    return tip
+
+
+def check(quiet, revision_only):
+    source = json.loads(SOURCE.read_text())
+    tip = remote_tip(source)
+    installed = source["commit"]
+    branch = source["ref"].removeprefix("refs/heads/")
     if tip == installed or git("merge-base", "--is-ancestor", tip, installed, check=False).returncode == 0:
-        if not quiet:
+        if not quiet and not revision_only:
             print(f"PS5-WC is up to date on {branch}.")
+    elif revision_only:
+        print(tip)
     else:
         print(f"PS5-WC update available on {branch} ({tip[:8]}).")
     return 0
 
 
+def apply_update(expected):
+    source = json.loads(SOURCE.read_text())
+    head = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    branch = head.stdout.strip()
+    tracked = git("config", "--get", f"branch.{branch}.merge", check=False).stdout.strip()
+    matching = branch == source["local_branch"] if "local_branch" in source else (
+        branch == source["ref"].removeprefix("refs/heads/") or tracked == source["ref"]
+    )
+    if head.returncode or not matching:
+        raise ValueError("Switch to the branch PS5-WC was installed from and try again.")
+    if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        raise ValueError("Save or commit your local changes before updating.")
+    if not expected or remote_tip(source) != expected:
+        raise ValueError("The available update changed. Check for updates again.")
+    git("fetch", "--no-tags", "--", source["url"], source["ref"])
+    if git("rev-parse", "--verify", "FETCH_HEAD").stdout.strip() != expected:
+        raise ValueError("The available update changed. Check for updates again.")
+    if git("merge-base", "--is-ancestor", "HEAD", expected, check=False).returncode:
+        raise ValueError("The branch has local commits or has diverged. Resolve it before updating.")
+    subprocess.run(["git", "merge", "--ff-only", expected], cwd=ROOT, check=True)
+    theme = Path("/etc/sddm.conf.d/zz-ps5-wc-beta.conf")
+    own_theme = theme.is_file() and theme.read_text().splitlines()[:1] == [f"# Installed by {ROOT}"]
+    option = "--sddm-theme" if own_theme else "--no-sddm-theme"
+    return subprocess.run([ROOT / "install.sh", option], cwd=ROOT).returncode
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("configure", "check"))
+    parser.add_argument("action", choices=("configure", "check", "apply"))
+    parser.add_argument("revision", nargs="?")
     parser.add_argument("--quiet", action="store_true", help="only print when an update is available")
+    parser.add_argument("--revision-only", action="store_true", help="print only the available revision")
     args = parser.parse_args()
     try:
-        sys.exit(configure() if args.action == "configure" else check(args.quiet))
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        if args.action == "configure":
+            sys.exit(configure())
+        if args.action == "apply":
+            with SOURCE.with_name("update.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise ValueError("An update is already running.") from None
+                sys.exit(apply_update(args.revision))
+        sys.exit(check(args.quiet, args.revision_only))
+    except ValueError as error:
+        print(f"PS5-WC update: {error}", file=sys.stderr)
+        sys.exit(1)
+    except (OSError, KeyError, subprocess.SubprocessError):
         print("Could not access the PS5-WC install source or upstream branch.", file=sys.stderr)
         sys.exit(1)

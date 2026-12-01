@@ -130,6 +130,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     pub(crate) fn apply_home_action(&mut self, action: HomeAction) {
         match action {
             HomeAction::None => {}
+            HomeAction::CheckUpdates => crate::home::updates::check(self),
             HomeAction::OpenDisplays => {
                 let displays = self.console_displays();
                 self.home.display_page(displays);

@@ -74,6 +74,12 @@ SDL3 development files, pkg-config, and a C++17 compiler.
 
 The installer records the upstream repository, branch and installed commit. In a native PS5-WC session the first check runs after 30 seconds, then every six hours. An available update appears in **Control Center → Notifications**. Offline checks retry after 15 minutes. You can also run `./bin/ps5-wc-updates check` from the checkout. Detached-commit installations have no branch to follow.
 
+To check immediately from the desktop, open **Settings → System → Updates**.
+If an update is available, choose **Update** to run the installer in a
+terminal. It may ask for your sudo password. The updater uses the recorded
+upstream branch and requires a clean checkout that can fast-forward. Sign
+out and back in after installation to load the new build.
+
 From the installed branch, run `git pull --ff-only` and then `./install.sh --skip-deps`. Run the installer
 without that option when the update requires new packages.
 
