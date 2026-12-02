@@ -23,6 +23,8 @@ fi
 desktop=$("$root/install-session" --print)
 launcher=$(printf '%s\n' "$desktop" | sed -n '/^Exec=/p')
 switch_launcher=$("$root/install-session" --print-login-manager | sed -n '/^Exec=/p')
+gdm_launcher=$("$root/install-session" --print-login-manager GDM | sed -n '/^Exec=/p')
+sddm_launcher=$("$root/install-session" --print-login-manager SDDM | sed -n '/^Exec=/p')
 removed_switch=false
 legacy_launcher="Exec=\"$root/start\" --session-picker"
 set -- "$session_dir"/*.desktop
@@ -31,8 +33,9 @@ if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
 fi
 for entry do
     [ -f "$entry" ] && [ ! -L "$entry" ] || continue
-    if grep -Fxq 'Name=Switch Login Manager' "$entry" &&
-        grep -Fxq -- "$switch_launcher" "$entry"; then
+    if grep -Fxq -e 'Name=Switch Login Manager' -e 'Name=Change Login Manager (GDM)' \
+        -e 'Name=Change Login Manager (SDDM)' "$entry" &&
+        grep -Fxq -e "$switch_launcher" -e "$gdm_launcher" -e "$sddm_launcher" -- "$entry"; then
         removed_switch=true
     else
         grep -Fxq 'Name=PS5-WC Beta' "$entry" || continue

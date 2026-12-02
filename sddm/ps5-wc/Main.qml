@@ -17,6 +17,7 @@ Rectangle {
     property Item entryField: password
     property bool keyboardSubmitted: false
     property bool loginComplete: false
+    property string requestedManager: ""
     readonly property bool controllerEnabled: typeof config !== "undefined" && config.boolValue("ControllerEnabled")
     readonly property bool audioEnabled: typeof config !== "undefined" && config.boolValue("AudioEnabled")
     readonly property bool startupEnabled: typeof config !== "undefined" && config.boolValue("StartupIntroEnabled")
@@ -90,20 +91,29 @@ Rectangle {
 
     function submit() {
         const name = loginName || manual.text.trim()
-        if (!name || busy || sessions.currentIndex < 0) return
+        const session = requestedManager ? managerIndex(requestedManager) : sessions.currentIndex
+        if (!name || busy || session < 0) return
         keyboardSubmitted = keyboard.activeFocus
         if (!keyboardSubmitted) cue("select")
         busy = true
         error = ""
-        sddm.login(name, password.text, sessions.currentIndex)
+        sddm.login(name, password.text, session)
         password.clear()
     }
-    function selectLoginManagerSwitch() {
-        const index = sessions.find(loginManager.text)
-        if (index < 0) return
-        sessions.currentIndex = index
-        root.cue("select")
-        picker.forceActiveFocus()
+    function managerIndex(manager) {
+        return sessions.find("Change Login Manager (" + manager + ")")
+    }
+
+    function isManagerSession(name) {
+        return name === "Switch Login Manager" ||
+               name === "Change Login Manager (GDM)" || name === "Change Login Manager (SDDM)"
+    }
+
+    function selectManager(manager) {
+        if (managerIndex(manager) < 0) return
+        requestedManager = manager
+        cue("select")
+        managerChooser.close()
     }
 
     function controllerAction(action) {
@@ -112,8 +122,16 @@ Rectangle {
             return
         }
         if (busy || powerMenu.opened) return
+        if (managerChooser.opened) {
+            if (action === "back") managerChooser.close()
+            if (action === "up" && gdmChoice.enabled) gdmChoice.forceActiveFocus()
+            if (action === "down" && sddmChoice.enabled) sddmChoice.forceActiveFocus()
+            if (action === "select" && gdmChoice.activeFocus) selectManager("GDM")
+            if (action === "select" && sddmChoice.activeFocus) selectManager("SDDM")
+            return
+        }
         if (loginManager.activeFocus) {
-            if (action === "select") selectLoginManagerSwitch()
+            if (action === "select") managerChooser.open()
             if (action === "up" || action === "back") picker.forceActiveFocus()
             if (action === "left") sessions.forceActiveFocus()
             return
@@ -174,8 +192,9 @@ Rectangle {
             // Some display servers retain the greeter during the session handoff.
             // Clear its pending state so it can be reused if the session exits.
             root.loginComplete = true
-            if (sessions.currentText === loginManager.text)
-                sessions.currentIndex = sessions.find("PS5-WC Beta")
+            root.requestedManager = ""
+            if (root.isManagerSession(sessions.currentText))
+                sessions.currentIndex = Math.max(0, sessions.find("PS5-WC Beta"))
             root.busy = false
             root.back(false)
         }
@@ -394,13 +413,19 @@ Rectangle {
             textRole: "name"
             currentIndex: {
                 const previous = sessionModel.lastIndex
-                if (previous >= 0 && previous < count && textAt(previous) !== loginManager.text)
+                if (previous >= 0 && previous < count && !root.isManagerSession(textAt(previous)))
                     return previous
                 const regular = find("PS5-WC Beta")
                 return regular >= 0 ? regular : (count ? 0 : -1)
             }
             enabled: !root.busy
-            onCurrentIndexChanged: if (activeFocus) root.cue("move")
+            onCurrentIndexChanged: {
+                if (activeFocus) {
+                    root.requestedManager = ""
+                    root.cue("move")
+                }
+            }
+            onActivated: root.requestedManager = ""
             Accessible.name: qsTr("Desktop session")
             Keys.onDownPressed: event => {
                 if (popup.opened || !loginManager.visible) event.accepted = false
@@ -427,13 +452,86 @@ Rectangle {
             anchors.leftMargin: 16 * root.u
             anchors.verticalCenter: sessions.verticalCenter
             unit: root.u
-            text: "Switch Login Manager"
-            visible: !root.signing && sessions.count > 1 && sessions.find(text) >= 0
+            text: qsTr("Change Login Manager")
+            visible: !root.signing
             enabled: !root.busy
             KeyNavigation.up: picker
             KeyNavigation.left: sessions
-            Keys.onReturnPressed: root.selectLoginManagerSwitch()
-            onClicked: root.selectLoginManagerSwitch()
+            Keys.onReturnPressed: managerChooser.open()
+            onClicked: managerChooser.open()
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: loginManager.top
+            anchors.bottomMargin: 20 * root.u
+            visible: root.requestedManager !== ""
+            color: "#e4e3e6"
+            text: qsTr("Sign in to continue switching to %1").arg(root.requestedManager)
+            font.pixelSize: 22 * root.u
+        }
+        Popup {
+            id: managerChooser
+            parent: Overlay.overlay
+            x: (root.width - width) / 2
+            y: (root.height - height) / 2
+            width: Math.min(480 * root.u, root.width * 0.85)
+            modal: true
+            focus: true
+            padding: 25 * root.u
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            onOpened: {
+                if (gdmChoice.enabled) gdmChoice.forceActiveFocus()
+                else if (sddmChoice.enabled) sddmChoice.forceActiveFocus()
+            }
+            onClosed: {
+                if (root.requestedManager) picker.forceActiveFocus()
+                else loginManager.forceActiveFocus()
+            }
+            background: Rectangle {
+                color: "#24252b"
+                radius: 14 * root.u
+                border.color: "#55565c"
+            }
+            contentItem: Column {
+                spacing: 12 * root.u
+                Text {
+                    width: parent.width
+                    color: "#f5f5f7"
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("Change Login Manager")
+                    font.pixelSize: 23 * root.u
+                }
+                ActionButton {
+                    id: gdmChoice
+                    width: parent.width
+                    unit: root.u
+                    text: "GDM"
+                    enabled: sessions.count > 0 && root.managerIndex(text) >= 0
+                    opacity: enabled ? 1.0 : 0.5
+                    KeyNavigation.down: sddmChoice
+                    Keys.onReturnPressed: root.selectManager(text)
+                    onClicked: root.selectManager(text)
+                }
+                ActionButton {
+                    id: sddmChoice
+                    width: parent.width
+                    unit: root.u
+                    text: "SDDM"
+                    enabled: sessions.count > 0 && root.managerIndex(text) >= 0
+                    opacity: enabled ? 1.0 : 0.5
+                    KeyNavigation.up: gdmChoice
+                    Keys.onReturnPressed: root.selectManager(text)
+                    onClicked: root.selectManager(text)
+                }
+                Text {
+                    width: parent.width
+                    visible: !gdmChoice.enabled || !sddmChoice.enabled
+                    color: "#d4d5d8"
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Unavailable choices require both managers and the updated PS5-WC session entries.")
+                    font.pixelSize: 17 * root.u
+                }
+            }
         }
         Text {
             visible: !root.signing

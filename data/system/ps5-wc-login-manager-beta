@@ -17,16 +17,22 @@ def available_units():
     units = {}
     for label, names in UNITS.items():
         for name in names:
-            local = ALIAS.parent / f"{name}.service"
-            # Treat masked and customized units as administrator-managed.
-            if local.exists() or local.is_symlink():
-                continue
             for directory in VENDOR_DIRECTORIES:
-                vendor = directory / local.name
-                if vendor.is_file() and vendor.resolve().name in {f"{n}.service" for n in names}:
-                    unit = vendor.resolve()
-                    units[label] = (name, unit)
-                    break
+                vendor = directory / f"{name}.service"
+                if not vendor.is_file():
+                    continue
+                unit = vendor.resolve()
+                if unit.name not in {f"{n}.service" for n in names}:
+                    continue
+                # Debian can expose gdm3.service as an alias for gdm.service.
+                # Accept equivalent local links while honoring actual overrides
+                # and masks on both the requested and canonical names.
+                local_names = {vendor.name, unit.name}
+                if any((local.exists() or local.is_symlink()) and local.resolve() != unit
+                       for local in (ALIAS.parent / filename for filename in local_names)):
+                    continue
+                units[label] = (name, unit)
+                break
             if label in units:
                 break
     return units
@@ -34,8 +40,11 @@ def available_units():
 
 def configuration():
     units = available_units()
-    if not ALIAS.is_symlink() or set(units) != set(UNITS):
-        raise ValueError("Both GDM and SDDM must be installed with a standard display-manager alias.")
+    missing = sorted(UNITS.keys() - units.keys())
+    if missing:
+        raise ValueError(f"No usable systemd service for {', '.join(missing)}.")
+    if not ALIAS.is_symlink():
+        raise ValueError("The systemd display-manager.service alias is absent or customized.")
     current = next((label for label, (_, unit) in units.items() if ALIAS.resolve() == unit), None)
     if current is None:
         raise ValueError("The configured login manager is managed separately.")
@@ -80,12 +89,12 @@ def switch(label, name, unit):
 
 
 def main(args):
-    if args == ["next"]:
+    if args in (["next"], ["current"]):
         _, current = configuration()
-        print("GDM" if current == "SDDM" else "SDDM")
+        print(current if args == ["current"] else ("GDM" if current == "SDDM" else "SDDM"))
         return
     if len(args) != 2 or args[0] != "switch" or args[1] not in UNITS:
-        raise ValueError("Usage: ps5-wc-login-manager-beta next | switch GDM | switch SDDM")
+        raise ValueError("Usage: ps5-wc-login-manager-beta current | next | switch GDM | switch SDDM")
     if os.geteuid() != 0:
         raise ValueError("Administrator approval is required.")
     lock = Path("/run/ps5-wc-login-manager-beta.lock")

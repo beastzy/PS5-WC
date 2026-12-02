@@ -62,26 +62,30 @@ pub(super) enum Operation {
 }
 
 pub(super) fn open_login_manager<B: Backend + 'static>(state: &mut AnvilState<B>) {
-    if std::env::var_os("PS5_WC_LOGIN_MANAGER").is_none() {
+    let Ok(requested) = std::env::var("PS5_WC_LOGIN_MANAGER") else {
         return;
-    }
-    let result = Command::new(LOGIN_MANAGER_HELPER).arg("next").output();
-    let manager = result.ok().filter(|output| output.status.success()).and_then(|output| {
+    };
+    let result = Command::new(LOGIN_MANAGER_HELPER).arg("current").output();
+    let current = result.ok().filter(|output| output.status.success()).and_then(|output| {
         match output.stdout.as_slice() {
             b"GDM\n" => Some("GDM"),
             b"SDDM\n" => Some("SDDM"),
             _ => None,
         }
     });
+    let dialog = match (requested.as_str(), current) {
+        ("GDM", Some("GDM")) | ("SDDM", Some("SDDM")) =>
+            Dialog::Failed("This login manager is already selected for the next boot."),
+        ("GDM" | "next", Some("SDDM")) => Dialog::Switch { manager: "GDM", confirm: false },
+        ("SDDM" | "next", Some("GDM")) => Dialog::Switch { manager: "SDDM", confirm: false },
+        _ => Dialog::Failed("Switching requires GDM and SDDM and a standard systemd setup."),
+    };
     let home = &mut state.home;
     home.intro.done = true;
     home.intro.notices = true;
     home.page = Page::Settings;
     home.category = 1;
-    home.update_dialog = Some(manager.map_or(
-        Dialog::Failed("Both login managers must be installed and enabled for switching."),
-        |manager| Dialog::Switch { manager, confirm: false },
-    ));
+    home.update_dialog = Some(dialog);
     home.changed();
 }
 
