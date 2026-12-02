@@ -232,6 +232,7 @@ Rectangle {
         anchors.fill: parent
         introArtwork: root.playStartup ? Qt.resolvedUrl("intro-background.png") : ""
         introOpacity: startup.showing ? startup.opacity : 0
+        introElapsed: startup.showing ? startup.elapsed : 0
     }
     Item {
         id: profileContent

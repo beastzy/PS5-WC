@@ -5,7 +5,15 @@ FocusScope {
     required property bool enabledAtLaunch
     property bool completed: false
     readonly property bool showing: enabledAtLaunch && !completed
-    property real reveal: 0
+    property real elapsed: 0
+    readonly property real reveal: ease((elapsed - 0.95) / 4.0)
+
+    function ease(value) {
+        const progress = Math.max(0, Math.min(1, value))
+        return (1 - Math.cos(Math.PI * progress)) / 2
+    }
+
+    opacity: 1 - ease((elapsed - 5.5) / 0.5)
     signal finished()
 
     visible: showing
@@ -49,12 +57,13 @@ FocusScope {
         onTapped: intro.finish()
     }
 
-    SequentialAnimation {
+    NumberAnimation {
         id: animation
-        PauseAnimation { duration: 950 }
-        NumberAnimation { target: intro; property: "reveal"; from: 0; to: 1; duration: 4000; easing.type: Easing.InOutSine }
-        PauseAnimation { duration: 550 }
-        NumberAnimation { target: intro; property: "opacity"; from: 1; to: 0; duration: 500; easing.type: Easing.InOutSine }
+        target: intro
+        property: "elapsed"
+        from: 0
+        to: 6
+        duration: 6000
         onFinished: intro.finish()
     }
 }

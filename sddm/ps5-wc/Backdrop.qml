@@ -4,6 +4,10 @@ Rectangle {
     id: sky
     property url introArtwork
     property real introOpacity: 0
+    property real introElapsed: 0
+    readonly property real spreadProgress: Math.max(0, Math.min(1, (introElapsed - 1) / 3.8))
+    readonly property real spread: spreadProgress * spreadProgress * (3 - 2 * spreadProgress)
+    readonly property real drift: 1 - Math.exp(-0.35 * introElapsed)
     color: "#0c0d12"
     Canvas {
         anchors.fill: parent
@@ -33,28 +37,49 @@ Rectangle {
         visible: opacity > 0 && status === Image.Ready
         fillMode: Image.Stretch
     }
-    Item {
-        anchors.fill: parent
-        SequentialAnimation on y {
-            loops: Animation.Infinite
-            NumberAnimation { from: 0; to: -sky.height * 0.018; duration: 17000; easing.type: Easing.InOutSine }
-            NumberAnimation { from: -sky.height * 0.018; to: 0; duration: 17000; easing.type: Easing.InOutSine }
-        }
-        Repeater {
-            model: 100
-            Rectangle {
-                required property int index
-                function noise(seed) {
-                    const n = Math.sin((index + seed) * 91.345) * 47581.21
-                    return n - Math.floor(n)
-                }
-                x: noise(10) * sky.width
-                y: noise(12) * sky.height
-                width: (0.8 + Math.pow(noise(3), 5) * 4) * sky.height / 900
-                height: width
-                radius: width / 2
-                color: index % 4 === 0 ? "#e9be90" : "#f1ede3"
-                opacity: 0.08 + noise(17) * 0.38
+    Repeater {
+        model: 100
+        Rectangle {
+            required property int index
+            function noise(seed) {
+                const n = Math.sin((index + seed) * 91.345) * 47581.21
+                return n - Math.floor(n)
+            }
+
+            readonly property real targetX: noise(10)
+            readonly property real targetY: noise(12)
+            readonly property real waveX: noise(30)
+            readonly property real waveOffset: (noise(23) - 0.5) * 0.06
+            readonly property real phase: noise(25) * 2 * Math.PI
+            readonly property real driftX: (noise(33) - 0.5) * 0.05
+            readonly property real driftY: (noise(36) - 0.5) * 0.05
+            readonly property real restingOpacity: 0.08 + noise(17) * 0.38
+
+            // The wave crosses the screen, then the dust spreads and twinkles.
+            // Blend back to the profile backdrop as Welcome fades out.
+            x: {
+                if (sky.introOpacity <= 0) return targetX * sky.width
+                const motion = driftX * sky.drift + 0.006 * Math.sin(sky.introElapsed * 0.72 + phase)
+                return sky.width * (targetX + sky.introOpacity *
+                    ((waveX - targetX) * (1 - sky.spread) + motion))
+            }
+            y: {
+                if (sky.introOpacity <= 0) return targetY * sky.height
+                const waveY = 0.70 - 0.24 * waveX + 0.075 *
+                    Math.sin(waveX * 2 * Math.PI - sky.introElapsed * 0.65) + waveOffset
+                const motion = driftY * sky.drift + 0.0045 * Math.sin(sky.introElapsed * 0.55 + phase * 1.37)
+                return sky.height * (targetY + sky.introOpacity *
+                    ((waveY - targetY) * (1 - sky.spread) + motion))
+            }
+            width: (0.8 + Math.pow(noise(3), 5) * 4) * sky.height / 900
+            height: width
+            radius: width / 2
+            color: index % 4 === 0 ? "#e9be90" : "#f1ede3"
+            opacity: {
+                if (sky.introOpacity <= 0) return restingOpacity
+                const fade = Math.max(0, Math.min(1, (sky.introElapsed - waveX * 0.82) / 0.16))
+                const twinkle = fade * (0.58 + 0.42 * Math.sin(sky.introElapsed * 3 + phase))
+                return restingOpacity * (1 - sky.introOpacity + sky.introOpacity * twinkle)
             }
         }
     }
