@@ -1,12 +1,17 @@
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLockFile>
 #include <QProcess>
+#include <QSaveFile>
 #include <QTimer>
 #include <QUrl>
 #include <QQmlExtensionPlugin>
 #include <qqml.h>
 #include <SDL3/SDL.h>
 #include <sndfile.h>
+#include <pwd.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -265,6 +270,51 @@ private:
     bool ownsAudio = false;
 };
 
+static bool claimBootWelcome(const QDir &home, const QByteArray &bootId) {
+    if (bootId.isEmpty() || !home.isAbsolute())
+        return false;
+
+    const QString path = home.filePath(".ps5-wc-welcome-boot");
+    QLockFile lock(path + ".lock");
+    if (!lock.tryLock(0))
+        return false;
+
+    QFile marker(path);
+    if (marker.open(QIODevice::ReadOnly)) {
+        if (marker.readLine(64).trimmed() == bootId)
+            return false;
+        marker.close();
+    }
+
+    // Record the animation before displaying it. Skips and interrupted
+    // greeters already count as having started this boot's Welcome.
+    QSaveFile next(path);
+    return next.open(QIODevice::WriteOnly)
+        && next.write(bootId + '\n') == bootId.size() + 1
+        && next.commit();
+}
+
+class GreeterStartup : public QObject {
+    Q_OBJECT
+public:
+    using QObject::QObject;
+
+    Q_INVOKABLE bool claimWelcome() const {
+        const passwd *account = getpwuid(geteuid());
+        if (!account)
+            return false;
+        // Developer previews can replay Welcome without writing to their home.
+        if (QByteArray(account->pw_name) != "sddm")
+            return true;
+
+        QFile kernelBootId("/proc/sys/kernel/random/boot_id");
+        if (!kernelBootId.open(QIODevice::ReadOnly))
+            return false;
+        return claimBootWelcome(QDir(QFile::decodeName(account->pw_dir)),
+                                kernelBootId.readLine(64).trimmed());
+    }
+};
+
 class GreeterLoginManager : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available READ available CONSTANT)
@@ -314,6 +364,7 @@ public:
     void registerTypes(const char *uri) override {
         qmlRegisterType<Controller>(uri, 1, 0, "Controller");
         qmlRegisterType<GreeterAudio>(uri, 1, 0, "GreeterAudio");
+        qmlRegisterType<GreeterStartup>(uri, 1, 0, "GreeterStartup");
         qmlRegisterType<GreeterLoginManager>(uri, 1, 0, "GreeterLoginManager");
     }
 };

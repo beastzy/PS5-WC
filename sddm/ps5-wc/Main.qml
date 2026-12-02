@@ -24,6 +24,8 @@ Rectangle {
     readonly property bool controllerEnabled: typeof config !== "undefined" && config.boolValue("ControllerEnabled")
     readonly property bool audioEnabled: typeof config !== "undefined" && config.boolValue("AudioEnabled")
     readonly property bool startupEnabled: typeof config !== "undefined" && config.boolValue("StartupIntroEnabled")
+    property bool profilesReady: false
+    property bool playStartup: false
     property date now: new Date()
 
     function cue(name) {
@@ -228,15 +230,23 @@ Rectangle {
     Timer { interval: 1000; running: true; repeat: true; onTriggered: root.now = new Date() }
     Backdrop {
         anchors.fill: parent
-        introArtwork: root.startupEnabled ? Qt.resolvedUrl("intro-background.png") : ""
+        introArtwork: root.playStartup ? Qt.resolvedUrl("intro-background.png") : ""
         introOpacity: startup.showing ? startup.opacity : 0
     }
     Item {
+        id: profileContent
         anchors.fill: parent
-        enabled: !startup.showing
-        opacity: startup.showing ? 0 : 1
-        visible: !startup.showing
-        Behavior on opacity { NumberAnimation { duration: 430; easing.type: Easing.OutCubic } }
+        visible: root.profilesReady && !startup.showing
+        enabled: visible
+        opacity: 1
+        NumberAnimation on opacity {
+            id: profilesFade
+            running: false
+            from: 0
+            to: 1
+            duration: 430
+            easing.type: Easing.OutCubic
+        }
         Text {
             x: root.width * 0.05
             y: root.height * 0.053
@@ -585,13 +595,19 @@ Rectangle {
     }
     StartupIntro {
         id: startup
-        enabledAtLaunch: root.startupEnabled
+        enabledAtLaunch: root.playStartup
         anchors.fill: parent
-        onFinished: picker.forceActiveFocus()
+        onFinished: {
+            profileContent.opacity = 0
+            profilesFade.start()
+            picker.forceActiveFocus()
+        }
     }
 
     Component.onCompleted: {
-        if (root.startupEnabled)
+        root.playStartup = root.startupEnabled && !!controller.item && controller.item.claimWelcome()
+        root.profilesReady = true
+        if (root.playStartup)
             startup.start()
         else
             picker.forceActiveFocus()

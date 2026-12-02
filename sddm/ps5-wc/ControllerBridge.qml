@@ -11,6 +11,12 @@ QtObject {
     signal action(string name)
     signal managerFinished(bool success)
 
+    function claimWelcome() {
+        return startup.claimWelcome()
+    }
+
+    property Input.GreeterStartup startup: Input.GreeterStartup {}
+
     function changeManager(target) {
         manager.request(target)
     }

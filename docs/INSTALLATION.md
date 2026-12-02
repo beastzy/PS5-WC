@@ -73,8 +73,9 @@ SDL3 and libsndfile development files, pkg-config, and a C++17 compiler.
 The SDDM theme plays background music and navigation sounds while the
 greeter is active. It uses the audio device available to the login seat.
 Set `AudioEnabled=false` in the theme’s `theme.conf.user` to mute it.
-The SDDM theme plays the Welcome animation before revealing the profile
-picker. Press a key, use the D-pad or a controller button, or click to skip.
+The SDDM theme plays the Welcome animation once per boot before revealing
+the profile picker. Signing out brings the picker back immediately.
+Press a key, use the D-pad or a controller button, or click to skip the intro.
 Signing in through this theme then opens the PS5-WC dashboard. Set
 `StartupIntroEnabled=false` in the theme’s `theme.conf.user` to reveal the
 picker immediately. Reduced Motion controls the compositor's own intro
