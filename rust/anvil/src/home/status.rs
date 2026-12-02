@@ -10,7 +10,7 @@ use smithay::reexports::calloop::channel::{channel, Event};
 use crate::{state::Backend, AnvilState};
 
 use super::{
-    visual::{carousel_easing, Layout},
+    visual::{carousel_easing, hub_panel_gradient, paint_hub_panel, Layout, Rect},
     Home,
 };
 
@@ -43,8 +43,10 @@ impl CaptureNotice {
             ScreenshotFailed => ("Screenshot failed", (1.0, 0.69, 0.40)),
             RecordingFailed => ("Recording failed", (1.0, 0.69, 0.40)),
         };
-        super::rounded(cr, x + 1.5, y + 1.5, Self::WIDTH - 3.0, Self::HEIGHT - 3.0, 43.0);
-        cr.set_source_rgba(0.07, 0.08, 0.10, 0.96);
+        let rect @ Rect(left, top, width, height) =
+            Rect(x + 1.5, y + 1.5, Self::WIDTH - 3., Self::HEIGHT - 3.);
+        super::rounded(cr, left, top, width, height, 43.);
+        hub_panel_gradient(cr, rect)?;
         cr.fill_preserve()?;
         cr.set_line_width(2.0);
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.23);
@@ -162,11 +164,7 @@ impl Home {
         let microphone = popup.microphone;
         let battery = self.status.battery;
         if controller {
-            self.icon(
-                cr,
-                "ui/status_notice_controller_bg.png",
-                (x, y, WIDTH, 144.0 * SCALE),
-            )?;
+            paint_hub_panel(cr, Rect(x, y, WIDTH, 144. * SCALE), 24. * SCALE)?;
             let (gx, gy) = if battery.is_some() {
                 (59.0, 47.0)
             } else {
@@ -195,11 +193,8 @@ impl Home {
             y += 144.0 * SCALE + layout.y(12.6);
         }
         if microphone {
-            self.icon(
-                cr,
-                "ui/status_notice_microphone_bg.png",
-                (x, y, WIDTH, 144.0 * SCALE),
-            )?;
+            let inset = 53. * SCALE;
+            paint_hub_panel(cr, Rect(x + inset, y, WIDTH - inset, 144. * SCALE), 24. * SCALE)?;
             self.icon(
                 cr,
                 "ui/status_notice_microphone_icon.png",

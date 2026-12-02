@@ -3,7 +3,7 @@ use super::{
     bounded, image,
     native::{label, Align},
     steam_achievements::GameProgress,
-    visual::{Layout, Rect},
+    visual::{paint_hub_panel, Layout, Rect},
     Entry, Home, HomeAction, Overlay, Page,
 };
 use crate::{capture::Media, display_settings::Display, state::Backend, AnvilState};
@@ -1660,12 +1660,7 @@ impl Home {
 
     pub(super) fn paint_welcome_tile(&self, cr: &Context, rect: Rect) -> Result<(), cairo::Error> {
         let Rect(x, y, size, _) = rect;
-        let gradient = cairo::LinearGradient::new(x, y, x + size, y + size);
-        gradient.add_color_stop_rgb(0.0, 0.215, 0.221, 0.225);
-        gradient.add_color_stop_rgb(1.0, 0.079, 0.099, 0.117);
-        super::rounded(cr, x, y, size, size, 34.0);
-        cr.set_source(gradient)?;
-        cr.fill()?;
+        paint_hub_panel(cr, rect, 34.)?;
         cr.save()?;
         cr.translate(x, y);
         cr.scale(size / 100.0, size / 100.0);

@@ -498,6 +498,7 @@ Rectangle {
                 radius: height / 2
                 border.color: sessions.activeFocus ? "#f3f3f3" : "#36373d"
             }
+            popup.background: PopupSurface { radius: 12 * root.u }
             palette.button: "#33343a"
             palette.buttonText: "#f3f3f3"
             palette.window: "#292a30"
@@ -533,11 +534,7 @@ Rectangle {
                 if (gdmChoice.enabled) gdmChoice.forceActiveFocus()
             }
             onClosed: loginManager.forceActiveFocus()
-            background: Rectangle {
-                color: "#24252b"
-                radius: 14 * root.u
-                border.color: "#55565c"
-            }
+            background: PopupSurface { radius: 14 * root.u }
             contentItem: Column {
                 spacing: 12 * root.u
                 Text {
@@ -628,6 +625,12 @@ Rectangle {
                 id: powerMenu
                 y: -height
                 x: (power.width - width) / 2
+                background: PopupSurface {
+                    implicitWidth: 200
+                    radius: 12 * root.u
+                }
+                palette.text: "#f3f3f3"
+                palette.buttonText: "#f3f3f3"
                 MenuItem { text: qsTr("Restart"); enabled: sddm.canReboot; onTriggered: sddm.reboot() }
                 MenuItem { text: qsTr("Power Off"); enabled: sddm.canPowerOff; onTriggered: sddm.powerOff() }
             }

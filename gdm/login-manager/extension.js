@@ -9,6 +9,8 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
 const HELPER = '/usr/libexec/ps5-wc-login-manager-beta';
 const SOCKET = '/run/ps5-wc-login-manager-gdm.sock';
+const PANEL_STYLE = 'background-gradient-direction: vertical; ' +
+    'background-gradient-start: #373839; background-gradient-end: #14191e;';
 
 export default class LoginManagerSwitch extends Extension {
     enable() {
@@ -20,6 +22,7 @@ export default class LoginManagerSwitch extends Extension {
             icon_name: 'system-switch-user-symbolic',
             style_class: 'system-status-icon',
         }));
+        this._button.menu.box.set_style(PANEL_STYLE);
         for (const manager of ['GDM', 'SDDM'])
             this._button.menu.addAction(manager, () => this._confirm(manager));
         Main.panel.addToStatusArea('ps5-wc-login-manager', this._button);
@@ -37,6 +40,7 @@ export default class LoginManagerSwitch extends Extension {
     _message(title, description, buttons) {
         this._dialog?.destroy();
         this._dialog = new ModalDialog.ModalDialog();
+        this._dialog.dialogLayout.set_style(PANEL_STYLE);
         this._dialog.contentLayout.add_child(new St.Label({text: title}));
         this._dialog.contentLayout.add_child(new St.Label({text: description}));
         this._dialog.setButtons(buttons);

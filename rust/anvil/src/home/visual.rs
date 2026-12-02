@@ -207,6 +207,19 @@ impl Rect {
     }
 }
 
+pub(super) fn hub_panel_gradient(cr: &Context, Rect(x, y, w, h): Rect) -> Result<(), cairo::Error> {
+    let gradient = LinearGradient::new(x, y, x + w, y + h);
+    gradient.add_color_stop_rgb(0., 0.215, 0.221, 0.225);
+    gradient.add_color_stop_rgb(1., 0.079, 0.099, 0.117);
+    cr.set_source(gradient)
+}
+
+pub(super) fn paint_hub_panel(cr: &Context, rect @ Rect(x, y, w, h): Rect, radius: f64) -> Result<(), cairo::Error> {
+    rounded(cr, x, y, w, h, radius);
+    hub_panel_gradient(cr, rect)?;
+    cr.fill()
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
     pub height: f64,
@@ -820,11 +833,7 @@ impl Home {
     pub(super) fn paint_scale_menu(&self, cr: &Context, layout: Layout) -> Result<(), cairo::Error> {
         if let Some(selected) = self.scale_menu {
             let first = layout.scale_choice(0);
-            Rect(first.0, first.1, first.2, first.3 * SCALES.len() as f64).fill(
-                cr,
-                22.0,
-                (0.10, 0.12, 0.17, 0.99),
-            )?;
+            paint_hub_panel(cr, Rect(first.0, first.1, first.2, first.3 * SCALES.len() as f64), 22.)?;
             for (index, scale) in SCALES.iter().enumerate() {
                 let rect = layout.scale_choice(index);
                 if index == selected {

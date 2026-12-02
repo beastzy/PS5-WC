@@ -1555,7 +1555,7 @@ impl Home {
             Overlay::None | Overlay::Control | Overlay::Hubs => (),
         }
         if let Some(notice) = &self.notice {
-            pill(cr, 765.0, 84.0, 475.0, 49.0, (0.03, 0.05, 0.12, 0.93))?;
+            visual::paint_hub_panel(cr, visual::Rect(765., 84., 475., 49.), 24.)?;
             text(cr, notice, 780.0, 115.0, 17.0, 1.0, false)?;
         }
         cr.restore()
@@ -1671,7 +1671,7 @@ impl Home {
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.32);
         cr.paint()?;
         let items = self.more_labels();
-        pill(cr, 400.0, 304.0, 480.0, 51.0 + 58.0 * items.len() as f64, (0.08, 0.10, 0.15, 0.97))?;
+        visual::paint_hub_panel(cr, visual::Rect(400., 304., 480., 51. + 58. * items.len() as f64), 24.)?;
         let title = self.favorite_entry().map_or("", |entry| entry.label.as_str());
         cr.save()?;
         cr.rectangle(427.0, 309.0, 430.0, 33.0);
@@ -1689,7 +1689,7 @@ impl Home {
     }
 
     fn paint_search(&mut self, cr: &Context) -> Result<(), cairo::Error> {
-        pill(cr, 90.0, 82.0, 1100.0, 580.0, (0.025, 0.04, 0.09, 0.97))?;
+        visual::paint_hub_panel(cr, visual::Rect(90., 82., 1100., 580.), 24.)?;
         text(
             cr,
             if self.page == Page::Games { "Search Games" } else { "Search Apps" },
@@ -1780,9 +1780,7 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
         "icons/search.png",
         "icons/settings.png",
         "icons/game-library.png",
-        "ui/status_notice_controller_bg.png",
         "ui/status_notice_controller_icon.png",
-        "ui/status_notice_microphone_bg.png",
         "ui/status_notice_microphone_icon.png",
         "ui/status_notice_battery_outline.png",
     ]

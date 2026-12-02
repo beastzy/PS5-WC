@@ -7,7 +7,7 @@ use super::{
     bounded,
     native::{label, Align},
     services::{Audio, Request},
-    visual::{orbit, Layout, Rect, DESIGN_WIDTH},
+    visual::{hub_panel_gradient, orbit, paint_hub_panel, Layout, Rect, DESIGN_WIDTH},
     wrap, Home, HomeAction,
 };
 
@@ -336,15 +336,21 @@ impl Home {
             }
         }
         if let Some(selected) = self.control_power {
+            let Rect(x, y, w, _) = layout.power_item(0);
+            let Rect(_, last_y, _, last_h) = layout.power_item(POWER_ACTIONS.len() - 1);
+            let h = last_y + last_h - y;
+            let radius = layout.y(20.);
+            paint_hub_panel(cr, Rect(x, y, w, h), radius)?;
+            cr.save()?;
+            super::rounded(cr, x, y, w, h, radius);
+            cr.clip();
             for (index, title) in POWER_ACTIONS.into_iter().enumerate() {
                 let Rect(x, y, w, h) = layout.power_item(index);
                 if index == selected {
                     cr.set_source_rgb(0.27, 0.39, 0.62);
-                } else {
-                    cr.set_source_rgba(0.10, 0.12, 0.16, 0.98);
+                    cr.rectangle(x, y, w, h);
+                    cr.fill()?;
                 }
-                cr.rectangle(x, y, w, h);
-                cr.fill()?;
                 label(
                     cr,
                     title,
@@ -355,6 +361,7 @@ impl Home {
                     Align::Center,
                 );
             }
+            cr.restore()?;
         }
         Ok(())
     }
@@ -905,7 +912,7 @@ impl Home {
         if self.high_contrast {
             cr.set_source_rgb(0.017, 0.020, 0.026);
         } else {
-            cr.set_source_rgba(0.081, 0.104, 0.148, 0.98);
+            hub_panel_gradient(cr, Rect(x, y, w, h))?;
         }
         cr.fill_preserve()?;
         cr.set_source_rgba(0.65, 0.72, 0.84, 0.26);
