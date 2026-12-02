@@ -223,19 +223,6 @@ impl Password {
         let center = DESIGN_WIDTH / 2.;
         let mid = layout.height / 2.;
         let white = (0.98, 0.98, 1.);
-        rounded(
-            cr,
-            center - 650.,
-            mid - layout.y(400.),
-            1300.,
-            layout.y(775.),
-            28.,
-        );
-        cr.set_source_rgb(0.09, 0.10, 0.13);
-        cr.fill_preserve()?;
-        cr.set_line_width(2.);
-        cr.set_source_rgba(1., 1., 1., 0.48);
-        cr.stroke()?;
         label(
             cr,
             "Authentication required",

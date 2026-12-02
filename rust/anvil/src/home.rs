@@ -157,7 +157,7 @@ pub struct Home {
     setting: usize,
     category: usize,
     settings_options: bool,
-    update_dialog: Option<updates::Dialog>,
+    update_screen: Option<updates::Screen>,
     scale_menu: Option<usize>,
     return_page: Page,
     menu_size: f64,
@@ -275,7 +275,7 @@ impl Home {
             setting: 0,
             category: 0,
             settings_options: false,
-            update_dialog: None,
+            update_screen: None,
             scale_menu: None,
             return_page: Page::Games,
             menu_size,
@@ -635,7 +635,7 @@ impl Home {
             }
             (1, 3) => return HomeAction::Suspend,
             (1, 4) => {
-                self.update_dialog = Some(updates::Dialog::Checking(self.version));
+                self.update_screen = Some(updates::Screen::Checking(self.version));
                 self.changed();
                 return HomeAction::CheckUpdates;
             }
@@ -1032,7 +1032,7 @@ impl Home {
     }
 
     fn press_inner(&mut self, sym: Keysym) -> HomeAction {
-        if self.update_dialog_visible() {
+        if self.update_screen_visible() {
             return self.press_update(sym);
         }
         if self.overlay == Overlay::Hubs {
@@ -1225,7 +1225,7 @@ impl Home {
     }
 
     fn click_inner(&mut self, x: f64, y: f64, now: Instant) -> HomeAction {
-        if self.update_dialog_visible() {
+        if self.update_screen_visible() {
             return self.click_update(x, y);
         }
         if self.overlay == Overlay::Hubs {

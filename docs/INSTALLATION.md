@@ -103,7 +103,7 @@ The installer records the upstream repository, branch and installed commit. In a
 
 To check immediately from the desktop, open **Settings → System → Updates**.
 If an update is available, choose **Update** to watch installation progress
-in Settings. When administrator authentication is needed, type your password
+on the dedicated update screen. When administrator authentication is needed, type your password
 or use the outlined on-screen keyboard. Use the D-pad or arrow keys to move,
 Cross/A or Enter to select a key, and **Unlock** to submit. The updater uses
 the recorded upstream branch and requires a checkout that can fast-forward.

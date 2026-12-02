@@ -1,12 +1,12 @@
 //! Settings text stays in place when focus moves. Keep the highlight and
 //! the dropdown separate so navigation only damages the changed controls.
 use super::{
-    CustomRenderElements, Home, ImportAll, ImportMem, Layer, Layout, Output, Region, Renderer, Revision,
+    CustomRenderElements, Home, ImportAll, ImportMem, Layer, Layout, Output, Renderer, Revision,
     Scene,
 };
 use crate::home::{
     visual::{settings_highlight, Rect},
-    SCALES,
+    DESIGN_WIDTH, SCALES,
 };
 
 #[derive(Debug, Default)]
@@ -15,7 +15,7 @@ pub(super) struct SettingsLayers {
     options: Option<Layer>,
     highlight: Option<Layer>,
     dropdown: Option<Layer>,
-    update_dialog: Option<Layer>,
+    update_screen: Option<Layer>,
     pub(super) snapshot: Option<(u64, u64)>,
     category: Option<usize>,
     values: Vec<String>,
@@ -31,7 +31,6 @@ impl Scene {
         elements: &mut Vec<CustomRenderElements<R>>,
         output: Output,
         layout: Layout,
-        whole: Region,
         time: &str,
         minute: u64,
     ) where
@@ -39,6 +38,20 @@ impl Scene {
         R::TextureId: Clone + Send + 'static,
     {
         let layers = &mut self.settings;
+        if let Some(screen) = &home.update_screen {
+            let center = DESIGN_WIDTH / 2.;
+            let mid = layout.height / 2.;
+            let half_height = layout.y(screen.content_half_height()) + 48.;
+            let bounds = output.region(center - 720., mid - half_height, center + 720., mid + half_height);
+            output.add(
+                elements, renderer, &mut layers.update_screen, bounds, 1, false,
+                Revision::fixed(home.version, 0), 1., 0.,
+                |cr| home.paint_update_screen(cr, layout),
+            );
+            return;
+        }
+        layers.update_screen = None;
+
         let snapshot = (home.version, minute);
         if layers.snapshot != Some(snapshot) {
             let values = home.settings_values();
@@ -48,15 +61,6 @@ impl Scene {
                 layers.values = values;
             }
             layers.snapshot = Some(snapshot);
-        }
-        if home.update_dialog_visible() {
-            output.add(
-                elements, renderer, &mut layers.update_dialog, whole, 1, false,
-                Revision::fixed(home.version, 0), 1., 0.,
-                |cr| home.paint_update_dialog(cr, layout),
-            );
-        } else {
-            layers.update_dialog = None;
         }
         if let Some(selected) = home.scale_menu {
             let Rect(x, y, width, row) = layout.scale_choice(0);
@@ -129,17 +133,32 @@ impl Scene {
             0.,
             |cr| home.paint_header(cr, layout, time),
         );
-        output.add(
-            elements,
-            renderer,
-            &mut self.hub_background,
-            whole,
-            1,
-            true,
-            Revision::fixed(0, 0),
-            1.,
-            0.,
-            |cr| home.paint_warm_gradient(cr, layout),
-        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home::{updates::Screen, Page};
+    use smithay::backend::renderer::{element::Element, pixman::PixmanRenderer};
+    use std::time::Instant;
+
+    #[test]
+    fn update_screen_reuses_the_settings_wallpaper_and_hides_controls() {
+        let mut home = Home::new();
+        home.page = Page::Settings;
+        home.intro.done = true;
+        let mut scene = Scene::default();
+        let mut renderer = PixmanRenderer::new().unwrap();
+
+        let settings = scene.render(&mut home, &mut renderer, (1280, 800), 1., Instant::now(), "18:48", 0);
+        assert!(settings.len() > 2);
+        let background = settings.last().unwrap().id().clone();
+
+        home.update_screen = Some(Screen::Running { progress: 65, password: None });
+        home.changed();
+        let updates = scene.render(&mut home, &mut renderer, (1280, 800), 1., Instant::now(), "18:48", 0);
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates.last().unwrap().id(), &background);
     }
 }
