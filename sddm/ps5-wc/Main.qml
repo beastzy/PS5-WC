@@ -17,6 +17,7 @@ Rectangle {
     property Item entryField: password
     property bool keyboardSubmitted: false
     property bool loginComplete: false
+    property real loginShade: 0
     property string requestedManager: ""
     property bool changingManager: false
     property string managerMessage: ""
@@ -101,9 +102,20 @@ Rectangle {
         if (!keyboardSubmitted) cue("select")
         busy = true
         error = ""
+        if (/^PS5-WC Beta( \(Wayland\))?$/.test(sessions.currentText)) {
+            loginRecovery.stop()
+            loginFade.start()
+        } else {
+            sendLogin()
+        }
+    }
+
+    function sendLogin() {
+        const name = loginName || manual.text.trim()
         sddm.login(name, password.text, sessions.currentIndex)
         password.clear()
     }
+
     function selectManager(manager) {
         if (!managerAvailable || changingManager) return
         requestedManager = manager
@@ -210,6 +222,32 @@ Rectangle {
         function onAction(name) { root.controllerAction(name) }
         function onManagerFinished(success) { root.managerFinished(success) }
     }
+    NumberAnimation {
+        id: loginFade
+        target: root
+        property: "loginShade"
+        to: 1
+        duration: 180
+        easing.type: Easing.InOutSine
+        onFinished: root.sendLogin()
+    }
+    NumberAnimation {
+        id: loginRecovery
+        target: root
+        property: "loginShade"
+        to: 0
+        duration: 180
+        easing.type: Easing.OutCubic
+    }
+    Connections {
+        target: root.Window.window
+        function onActiveChanged() {
+            if (root.Window.window.active && root.loginComplete) {
+                root.loginComplete = false
+                root.loginShade = 0
+            }
+        }
+    }
     Connections {
         target: sddm
         function onLoginSucceeded() {
@@ -220,6 +258,7 @@ Rectangle {
             root.back(false)
         }
         function onLoginFailed() {
+            if (root.loginShade > 0) loginRecovery.restart()
             root.cue("dialog")
             root.busy = false
             root.error = qsTr("Sign-in failed. Try again.")
@@ -593,6 +632,12 @@ Rectangle {
                 MenuItem { text: qsTr("Power Off"); enabled: sddm.canPowerOff; onTriggered: sddm.powerOff() }
             }
         }
+    }
+    Rectangle {
+        anchors.fill: parent
+        color: "black"
+        opacity: root.loginShade
+        visible: opacity > 0
     }
     StartupIntro {
         id: startup

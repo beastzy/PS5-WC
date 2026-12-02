@@ -56,11 +56,13 @@ case "$mode" in
         ;;
     *) die 'Unknown option. Run start --help.' ;;
 esac
-unset WAYLAND_SOCKET PS5_WC_SKIP_WELCOME
+unset WAYLAND_SOCKET PS5_WC_SKIP_WELCOME PS5_WC_LOGIN_FADE
 if [ "$mode" = --session-picker ] && [ -n "${XDG_SESSION_ID:-}" ] &&
-    [ "$(timeout 1 loginctl show-session "$XDG_SESSION_ID" -p Service --value 2>/dev/null || :)" = sddm ] &&
-    "$project/bin/ps5-wc-sddm-theme" has-startup-intro >/dev/null 2>&1; then
-    export PS5_WC_SKIP_WELCOME=1
+    [ "$(timeout 1 loginctl show-session "$XDG_SESSION_ID" -p Service --value 2>/dev/null || :)" = sddm ]; then
+    case "$("$project/bin/ps5-wc-sddm-theme" session-handoff 2>/dev/null || :)" in
+        fade-and-skip-welcome) export PS5_WC_LOGIN_FADE=1 PS5_WC_SKIP_WELCOME=1 ;;
+        fade) export PS5_WC_LOGIN_FADE=1 ;;
+    esac
 fi
 export XDG_CURRENT_DESKTOP=PS5-WC XDG_SESSION_DESKTOP=PS5-WC XDG_SESSION_TYPE=wayland
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then

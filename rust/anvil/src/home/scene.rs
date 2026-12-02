@@ -10,6 +10,7 @@ use smithay::{
         renderer::{
             element::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+                solid::{SolidColorBuffer, SolidColorRenderElement},
                 utils::CropRenderElement,
                 Kind, Wrap,
             },
@@ -47,6 +48,7 @@ impl Revision {
 #[derive(Debug, Default)]
 pub(super) struct Scene {
     background: Option<Layer>,
+    login_shade: SolidColorBuffer,
     welcome_word: Option<Layer>,
     welcome_word_bounds: (f64, f64),
     welcome_particles: Vec<Option<Layer>>,
@@ -359,6 +361,15 @@ impl Scene {
         };
         let whole = output.band(0.0, layout.height);
         let mut elements = Vec::with_capacity(5);
+        let shade = home.intro.login_shade(now);
+        if home.visible && shade > 0. {
+            let logical_width = (f64::from(size.0) / scale).ceil() as i32;
+            let logical_height = (f64::from(size.1) / scale).ceil() as i32;
+            self.login_shade.update((logical_width, logical_height), crate::drawing::CLEAR_COLOR);
+            elements.push(CustomRenderElements::LoginShade(SolidColorRenderElement::from_buffer(
+                &self.login_shade, (0, 0), scale, shade, Kind::Unspecified,
+            )));
+        }
         if let Some((notice, alpha)) = home.status.capture_at(now) {
             use super::CaptureNotice;
             let x = (DESIGN_WIDTH - CaptureNotice::WIDTH) / 2.0;

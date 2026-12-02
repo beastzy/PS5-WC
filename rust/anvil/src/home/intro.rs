@@ -4,6 +4,7 @@ use super::visual::{carousel_easing, ENTRANCE_DURATION, WELCOME_DURATION};
 
 const REVEAL_PAUSE: f64 = 0.1;
 const HEADER_DURATION: f64 = 0.65;
+const LOGIN_FADE_SECONDS: f64 = 0.36;
 const INFO_DELAY: f64 = 0.5;
 const INFO_DURATION: f64 = 1.5;
 pub(super) const ENTRANCE_START: f64 = WELCOME_DURATION + REVEAL_PAUSE;
@@ -14,6 +15,7 @@ pub(super) const END: f64 = NOTICES_START + INFO_DELAY + INFO_DURATION;
 #[derive(Debug, Default)]
 pub(super) struct Intro {
     pub(super) started: Option<Instant>,
+    pub(super) login_fade: bool,
     pub(super) home_cue: bool,
     pub(super) notices: bool,
     pub(super) done: bool,
@@ -34,6 +36,14 @@ impl Intro {
     pub(super) fn elapsed(&self, now: Instant) -> Option<f64> {
         self.started
             .map(|start| now.saturating_duration_since(start).as_secs_f64())
+    }
+
+    pub(super) fn login_shade(&self, now: Instant) -> f32 {
+        if !self.login_fade {
+            return 0.;
+        }
+        let progress = (self.elapsed(now).unwrap_or_default() / LOGIN_FADE_SECONDS).clamp(0., 1.);
+        (1. - progress * progress * (3. - 2. * progress)) as f32
     }
 
     pub(super) fn observe_welcome_render(&mut self, now: Instant, work: Duration, period: Duration) {
@@ -95,5 +105,23 @@ impl Intro {
             header: fade(HEADER_START, HEADER_DURATION),
             info: fade(NOTICES_START + INFO_DELAY, INFO_DURATION),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_fade_starts_on_the_first_presentation_target() {
+        let mut intro = Intro { login_fade: true, ..Default::default() };
+        let first = Instant::now();
+
+        assert_eq!(intro.login_shade(first), 1.);
+        intro.started = Some(first);
+        assert_eq!(intro.login_shade(first), 1.);
+        assert!((intro.login_shade(first + Duration::from_millis(180)) - 0.5).abs() < 0.01);
+        assert_eq!(intro.login_shade(first + Duration::from_millis(360)), 0.);
+        assert_eq!(Intro::default().login_shade(first), 0.);
     }
 }

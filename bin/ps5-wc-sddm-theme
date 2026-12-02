@@ -10,7 +10,7 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "uninstall", "has-startup-intro"))
+    parser.add_argument("action", choices=("install", "uninstall", "session-handoff"))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -35,13 +35,15 @@ def main():
     marker = dest / ".ps5-wc-install"
     settings = owner + "\n[Theme]\nCurrent=ps5-wc\n"
 
-    if args.action == "has-startup-intro":
+    if args.action == "session-handoff":
+        if config.get("Theme", "Current", fallback="") != "ps5-wc" or not (dest / "Main.qml").is_file():
+            return 1
         theme = configparser.ConfigParser(strict=False, interpolation=None)
         theme.read([dest / "theme.conf", dest / "theme.conf.user"])
         enabled = theme.getboolean("General", "StartupIntroEnabled", fallback=False)
         installed = (dest / "StartupIntro.qml").is_file() and (dest / "intro-background.png").is_file()
-        active = config.get("Theme", "Current", fallback="") == "ps5-wc"
-        return 0 if installed and active and enabled else 1
+        print("fade-and-skip-welcome" if installed and enabled else "fade")
+        return 0
 
     def run(*command):
         if args.dry_run:

@@ -247,6 +247,7 @@ impl Home {
         let mut intro = Intro::default();
         intro.done = reduced_motion || std::env::var_os("PS5_WC_SKIP_WELCOME").is_some();
         intro.notices = reduced_motion;
+        intro.login_fade = !reduced_motion && std::env::var_os("PS5_WC_LOGIN_FADE").is_some();
         let profile = visual::profile(&root);
         let favorites = favorites::Favorites::read(&root);
         let hubs = hubs::Hubs::load(&root);
@@ -869,6 +870,7 @@ impl Home {
     }
 
     fn advance_intro(&mut self, now: Instant) {
+        self.intro.started.get_or_insert(now);
         if self.intro.done {
             if !self.intro.notices {
                 self.intro.notices = true;
@@ -876,7 +878,6 @@ impl Home {
             }
             return;
         }
-        self.intro.started.get_or_insert(now);
         let elapsed = self.intro.elapsed(now).unwrap_or_default();
         if !self.intro.home_cue && elapsed >= intro::ENTRANCE_START {
             self.intro.home_cue = true;
@@ -919,6 +920,7 @@ impl Home {
             || (self.control_open() && self.control_progress(now) < 1.0)
             || (self.visible
                 && (!self.intro.done
+                    || self.intro.login_shade(now) > 0.
                     || self.status.moving(now)
                     || self.library_animating(now)
                     || self.carousel_orbit(now).is_some()
