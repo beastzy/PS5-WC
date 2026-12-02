@@ -109,6 +109,16 @@ pub(super) fn load_art(path: &Path) -> Option<ImageSurface> {
     let (width, height) = decoded.dimensions();
     let stride = Format::ARgb32.stride_for_width(width).ok()?;
     let mut pixels = decoded.into_raw();
+    if path.ends_with("assets/icons/game-library.png") {
+        // The white glyph is baked onto a translucent tile. Recover its
+        // antialiased coverage from the premultiplied red channel, where
+        // the old background's red level is 24 out of 255.
+        for pixel in pixels.chunks_exact_mut(4) {
+            let red = (u32::from(pixel[0]) * u32::from(pixel[3]) + 127) / 255;
+            let coverage = (red.saturating_sub(24) * 255 + 115) / 231;
+            pixel.copy_from_slice(&[255, 255, 255, coverage as u8]);
+        }
+    }
     // RGBA8 and Cairo ARGB32 both use four bytes per pixel. Reuse the
     // decoded storage and convert to native-endian, premultiplied color.
     for pixel in pixels.chunks_exact_mut(4) {

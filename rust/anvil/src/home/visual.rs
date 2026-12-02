@@ -703,6 +703,8 @@ impl Home {
                 )?;
             }
         } else {
+            hub_panel_gradient(cr, rect)?;
+            cr.paint()?;
             let icon_size = size * (1.29 + 0.47 * ring);
             let inset = (size - icon_size) / 2.0;
             self.icon(
@@ -1180,6 +1182,39 @@ impl Particle {
 #[cfg(test)]
 mod carousel_motion_tests {
     use super::*;
+
+    #[test]
+    fn both_library_tiles_use_the_hub_gradient_behind_the_glyph() {
+        use cairo::{Format, ImageSurface};
+
+        let mut home = Home::new();
+        home.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tile = Rect(8., 8., 304., 304.);
+        let render = |paint: &mut dyn FnMut(&Context) -> Result<(), cairo::Error>| {
+            let mut surface = ImageSurface::create(Format::ARgb32, 320, 320).unwrap();
+            {
+                let cr = Context::new(&surface).unwrap();
+                paint(&cr).unwrap();
+            }
+            let pixels = surface.data().unwrap().to_vec();
+            pixels
+        };
+        let gradient = render(&mut |cr| paint_hub_panel(cr, tile, 34.));
+        let pixel = |pixels: &[u8], x: usize, y: usize| {
+            let offset = (y * 320 + x) * 4;
+            u32::from_ne_bytes(pixels[offset..offset + 4].try_into().unwrap())
+        };
+        for page in [Page::Games, Page::Apps] {
+            home.page = page;
+            for growth in [0., 1.] {
+                let actual = render(&mut |cr| home.paint_tile_body(cr, tile, None, growth));
+                for point in [(0, 0), (40, 40), (275, 270)] {
+                    assert_eq!(pixel(&actual, point.0, point.1), pixel(&gradient, point.0, point.1));
+                }
+                assert!(actual.chunks_exact(4).any(|pixel| pixel == [255; 4]));
+            }
+        }
+    }
 
     #[test]
     fn second_selection_leaves_first_tile_flush_with_viewport() {
