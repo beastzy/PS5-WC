@@ -22,6 +22,8 @@ fi
 
 desktop=$("$root/install-session" --print)
 launcher=$(printf '%s\n' "$desktop" | sed -n '/^Exec=/p')
+switch_launcher=$("$root/install-session" --print-login-manager | sed -n '/^Exec=/p')
+removed_switch=false
 legacy_launcher="Exec=\"$root/start\" --session-picker"
 set -- "$session_dir"/*.desktop
 if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
@@ -29,8 +31,13 @@ if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
 fi
 for entry do
     [ -f "$entry" ] && [ ! -L "$entry" ] || continue
-    grep -Fxq 'Name=PS5-WC Beta' "$entry" || continue
-    grep -Fxq -e "$launcher" -e "$legacy_launcher" -- "$entry" || continue
+    if grep -Fxq 'Name=Switch Login Manager' "$entry" &&
+        grep -Fxq -- "$switch_launcher" "$entry"; then
+        removed_switch=true
+    else
+        grep -Fxq 'Name=PS5-WC Beta' "$entry" || continue
+        grep -Fxq -e "$launcher" -e "$legacy_launcher" -- "$entry" || continue
+    fi
     if "$dry_run"; then
         printf 'Would remove session: %s\n' "$entry"
     else
@@ -38,6 +45,15 @@ for entry do
         printf 'Removed session: %s\n' "$entry"
     fi
 done
+
+helper=/usr/libexec/ps5-wc-login-manager-beta
+if "$removed_switch" && [ -f "$helper" ] && [ ! -L "$helper" ]; then
+    if "$dry_run"; then
+        printf 'Would remove login manager helper: %s\n' "$helper"
+    else
+        sudo rm -f -- "$helper"
+    fi
+fi
 
 rule=/etc/udev/rules.d/70-ps5-wc-cyclone.rules
 if [ -f "$root/state/installed-cyclone-rule" ] &&

@@ -247,7 +247,7 @@ impl Password {
         );
         label(
             cr,
-            "Enter your system password to continue updating PS5-WC.",
+            "Enter your administrator password to continue.",
             (center, mid - layout.y(242.)),
             32.,
             400,

@@ -98,12 +98,26 @@ Rectangle {
         sddm.login(name, password.text, sessions.currentIndex)
         password.clear()
     }
+    function selectLoginManagerSwitch() {
+        const index = sessions.find(loginManager.text)
+        if (index < 0) return
+        sessions.currentIndex = index
+        root.cue("select")
+        picker.forceActiveFocus()
+    }
+
     function controllerAction(action) {
         if (startup.showing) {
             startup.finish()
             return
         }
         if (busy || powerMenu.opened) return
+        if (loginManager.activeFocus) {
+            if (action === "select") selectLoginManagerSwitch()
+            if (action === "up" || action === "back") picker.forceActiveFocus()
+            if (action === "left") sessions.forceActiveFocus()
+            return
+        }
         if (action === "back") {
             if (sessions.activeFocus)
                 (signing ? password : picker).forceActiveFocus()
@@ -114,6 +128,7 @@ Rectangle {
         if (sessions.activeFocus) {
             if (action === "left") sessions.decrementCurrentIndex()
             if (action === "right") sessions.incrementCurrentIndex()
+            if (action === "down" && loginManager.visible) loginManager.forceActiveFocus()
             if (action === "select" || action === "up")
                 (signing ? password : picker).forceActiveFocus()
             return
@@ -159,6 +174,8 @@ Rectangle {
             // Some display servers retain the greeter during the session handoff.
             // Clear its pending state so it can be reused if the session exits.
             root.loginComplete = true
+            if (sessions.currentText === loginManager.text)
+                sessions.currentIndex = sessions.find("PS5-WC Beta")
             root.busy = false
             root.back(false)
         }
@@ -375,10 +392,20 @@ Rectangle {
             font.pixelSize: 19 * root.u
             model: sessionModel
             textRole: "name"
-            currentIndex: sessionModel.lastIndex >= 0 && sessionModel.lastIndex < count ? sessionModel.lastIndex : (count ? 0 : -1)
+            currentIndex: {
+                const previous = sessionModel.lastIndex
+                if (previous >= 0 && previous < count && textAt(previous) !== loginManager.text)
+                    return previous
+                const regular = find("PS5-WC Beta")
+                return regular >= 0 ? regular : (count ? 0 : -1)
+            }
             enabled: !root.busy
             onCurrentIndexChanged: if (activeFocus) root.cue("move")
             Accessible.name: qsTr("Desktop session")
+            Keys.onDownPressed: event => {
+                if (popup.opened || !loginManager.visible) event.accepted = false
+                else loginManager.forceActiveFocus()
+            }
             Keys.onUpPressed: event => {
                 if (popup.opened) event.accepted = false
                 else if (root.signing) password.forceActiveFocus()
@@ -393,6 +420,20 @@ Rectangle {
             palette.buttonText: "#f3f3f3"
             palette.window: "#292a30"
             palette.text: "#f3f3f3"
+        }
+        ActionButton {
+            id: loginManager
+            anchors.left: sessions.right
+            anchors.leftMargin: 16 * root.u
+            anchors.verticalCenter: sessions.verticalCenter
+            unit: root.u
+            text: "Switch Login Manager"
+            visible: !root.signing && sessions.count > 1 && sessions.find(text) >= 0
+            enabled: !root.busy
+            KeyNavigation.up: picker
+            KeyNavigation.left: sessions
+            Keys.onReturnPressed: root.selectLoginManagerSwitch()
+            onClicked: root.selectLoginManagerSwitch()
         }
         Text {
             visible: !root.signing

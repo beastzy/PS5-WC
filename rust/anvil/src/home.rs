@@ -124,6 +124,7 @@ pub enum HomeAction {
     Suspend,
     CheckUpdates,
     InstallUpdate(String),
+    SwitchLoginManager(&'static str),
     ResumeControl,
     ShowHome,
     RefreshSwitcher,
@@ -1733,6 +1734,7 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     state.home.set_audio_active(active);
     status::monitor(state);
     updates::install(state);
+    updates::open_login_manager(state);
     services::install(state);
     hubs::install(state);
     crate::recording::install(state);

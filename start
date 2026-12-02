@@ -30,6 +30,11 @@ case "$mode" in
         ;;
 esac
 [ -x "$compositor" ] || die 'Build PS5-WC first with ./build-rust --locked.'
+unset PS5_WC_LOGIN_MANAGER
+if [ "$mode" = --session-picker ] && [ "$#" -eq 1 ] && [ "$1" = --login-manager ]; then
+    export PS5_WC_LOGIN_MANAGER=1
+    shift
+fi
 [ "$#" -eq 0 ] || die 'Unexpected arguments. Run start --help.'
 [ "$(id -u)" -ne 0 ] || die 'Run the compositor as your session user.'
 [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -O "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ] ||

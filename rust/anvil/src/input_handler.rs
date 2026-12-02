@@ -132,6 +132,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             HomeAction::None => {}
             HomeAction::CheckUpdates => crate::home::updates::check(self),
             HomeAction::InstallUpdate(revision) => crate::home::updates::apply(self, revision),
+            HomeAction::SwitchLoginManager(manager) => crate::home::updates::switch(self, manager),
             HomeAction::OpenDisplays => {
                 let displays = self.console_displays();
                 self.home.display_page(displays);

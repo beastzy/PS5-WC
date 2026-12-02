@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+"""Select the next boot's login manager after administrator approval."""
+import fcntl
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+ALIAS = Path("/etc/systemd/system/display-manager.service")
+DEBIAN_DEFAULT = Path("/etc/X11/default-display-manager")
+UNITS = {"GDM": ("gdm3", "gdm"), "SDDM": ("sddm",)}
+VENDOR_DIRECTORIES = (Path("/usr/lib/systemd/system"), Path("/lib/systemd/system"))
+DAEMON_DIRECTORIES = (Path("/usr/sbin"), Path("/usr/bin"))
+
+
+def available_units():
+    units = {}
+    for label, names in UNITS.items():
+        for name in names:
+            local = ALIAS.parent / f"{name}.service"
+            # Treat masked and customized units as administrator-managed.
+            if local.exists() or local.is_symlink():
+                continue
+            for directory in VENDOR_DIRECTORIES:
+                vendor = directory / local.name
+                if vendor.is_file() and vendor.resolve().name in {f"{n}.service" for n in names}:
+                    unit = vendor.resolve()
+                    units[label] = (name, unit)
+                    break
+            if label in units:
+                break
+    return units
+
+
+def configuration():
+    units = available_units()
+    if not ALIAS.is_symlink() or set(units) != set(UNITS):
+        raise ValueError("Both GDM and SDDM must be installed with a standard display-manager alias.")
+    current = next((label for label, (_, unit) in units.items() if ALIAS.resolve() == unit), None)
+    if current is None:
+        raise ValueError("The configured login manager is managed separately.")
+    return units, current
+
+
+def replace_default(contents):
+    with tempfile.NamedTemporaryFile(dir=DEBIAN_DEFAULT.parent, delete=False) as temp:
+        path = Path(temp.name)
+        try:
+            temp.write(contents)
+            temp.flush()
+            os.fchmod(temp.fileno(), 0o644)
+            os.replace(path, DEBIAN_DEFAULT)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def switch(label, name, unit):
+    previous = None
+    if DEBIAN_DEFAULT.exists() or DEBIAN_DEFAULT.is_symlink():
+        if DEBIAN_DEFAULT.is_symlink() or not DEBIAN_DEFAULT.is_file():
+            raise ValueError("The distribution's default display manager file is managed separately.")
+        previous = DEBIAN_DEFAULT.read_bytes()
+        # Debian's package scripts derive the service name from this file.
+        executables = (directory / name for directory in DAEMON_DIRECTORIES)
+        daemon = next((path for path in executables if path.is_file() and os.access(path, os.X_OK)), None)
+        if daemon is None:
+            raise ValueError(f"The {label} executable is missing.")
+
+    with tempfile.TemporaryDirectory(dir=ALIAS.parent) as temporary:
+        pending = Path(temporary) / ALIAS.name
+        pending.symlink_to(unit)
+        if previous is not None:
+            replace_default(f"{daemon}\n".encode())
+        try:
+            os.replace(pending, ALIAS)
+        except OSError:
+            if previous is not None:
+                replace_default(previous)
+            raise
+
+
+def main(args):
+    if args == ["next"]:
+        _, current = configuration()
+        print("GDM" if current == "SDDM" else "SDDM")
+        return
+    if len(args) != 2 or args[0] != "switch" or args[1] not in UNITS:
+        raise ValueError("Usage: ps5-wc-login-manager-beta next | switch GDM | switch SDDM")
+    if os.geteuid() != 0:
+        raise ValueError("Administrator approval is required.")
+    lock = Path("/run/ps5-wc-login-manager-beta.lock")
+    with lock.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        units, current = configuration()
+        label = args[1]
+        if current != label:
+            switch(label, *units[label])
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (ValueError, OSError) as error:
+        sys.exit(str(error))

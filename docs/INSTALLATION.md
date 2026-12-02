@@ -82,6 +82,23 @@ when another login path is used. Updating removes the
 retired PS5-WC boot intro and restores the previous boot theme when this
 checkout installed it.
 
+### Switch between GDM and SDDM
+
+On systemd installations with both GDM and SDDM present, the beta installer
+adds a **Switch Login Manager** session. In the PS5-WC SDDM theme, use the
+button next to the desktop-session list. In GDM, select your user and choose
+**Switch Login Manager** from the session gear before signing in.
+
+Sign in as usual, confirm the target manager and authorize the change with
+your administrator password. The new manager starts on the next reboot.
+Choosing **No** at the reboot prompt leaves your current session running.
+After signing in through GDM again, choose your preferred desktop session
+from the gear if the switch session is still selected.
+
+If you install the other manager later, rerun `./install-session` once to
+register the switch. The installer requires a standard systemd display
+manager alias and respects masked or administrator-managed services.
+
 ## Update or remove
 
 The installer records the upstream repository, branch and installed commit. In a native PS5-WC session the first check runs after 30 seconds, then every six hours. An available update appears in **Control Center → Notifications**. Offline checks retry after 15 minutes. You can also run `./bin/ps5-wc-updates check` from the checkout. Detached-commit installations have no branch to follow.
