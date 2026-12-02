@@ -1,0 +1,7 @@
+{
+  "uuid": "ps5-wc-login-manager@ps5-wc.local",
+  "name": "PS5-WC Login Manager Switch",
+  "description": "Choose GDM or SDDM at the login screen.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "session-modes": ["gdm"]
+}

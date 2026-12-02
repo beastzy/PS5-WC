@@ -54,41 +54,6 @@ pub(super) fn install<B: Backend + 'static>(state: &mut AnvilState<B>) {
     });
 }
 
-const LOGIN_MANAGER_HELPER: &str = "/usr/libexec/ps5-wc-login-manager-beta";
-
-pub(super) enum Operation {
-    Update(String),
-    LoginManager(&'static str),
-}
-
-pub(super) fn open_login_manager<B: Backend + 'static>(state: &mut AnvilState<B>) {
-    let Ok(requested) = std::env::var("PS5_WC_LOGIN_MANAGER") else {
-        return;
-    };
-    let result = Command::new(LOGIN_MANAGER_HELPER).arg("current").output();
-    let current = result.ok().filter(|output| output.status.success()).and_then(|output| {
-        match output.stdout.as_slice() {
-            b"GDM\n" => Some("GDM"),
-            b"SDDM\n" => Some("SDDM"),
-            _ => None,
-        }
-    });
-    let dialog = match (requested.as_str(), current) {
-        ("GDM", Some("GDM")) | ("SDDM", Some("SDDM")) =>
-            Dialog::Failed("This login manager is already selected for the next boot."),
-        ("GDM" | "next", Some("SDDM")) => Dialog::Switch { manager: "GDM", confirm: false },
-        ("SDDM" | "next", Some("GDM")) => Dialog::Switch { manager: "SDDM", confirm: false },
-        _ => Dialog::Failed("Switching requires GDM and SDDM and a standard systemd setup."),
-    };
-    let home = &mut state.home;
-    home.intro.done = true;
-    home.intro.notices = true;
-    home.page = Page::Settings;
-    home.category = 1;
-    home.update_dialog = Some(dialog);
-    home.changed();
-}
-
 #[derive(Debug)]
 pub(super) enum Dialog {
     Checking(u64),
@@ -97,18 +62,12 @@ pub(super) enum Dialog {
         revision: String,
         install: bool,
     },
-    Switch {
-        manager: &'static str,
-        confirm: bool,
-    },
     Running {
         progress: u8,
-        switching: bool,
         password: Option<password::Password>,
     },
     Installed {
         reboot: bool,
-        switching: bool,
     },
     Failed(&'static str),
 }
@@ -168,21 +127,12 @@ pub(crate) fn check<B: Backend + 'static>(state: &mut AnvilState<B>) {
 }
 
 pub(crate) fn apply<B: Backend + 'static>(state: &mut AnvilState<B>, revision: String) {
-    run(state, Operation::Update(revision));
-}
-
-pub(crate) fn switch<B: Backend + 'static>(state: &mut AnvilState<B>, manager: &'static str) {
-    run(state, Operation::LoginManager(manager));
-}
-
-fn run<B: Backend + 'static>(state: &mut AnvilState<B>, operation: Operation) {
-    let switching = matches!(operation, Operation::LoginManager(_));
     let (send, receive) = channel();
     if state
         .handle
-        .insert_source(receive, move |event, _, state| {
+        .insert_source(receive, |event, _, state| {
             let Event::Msg(message) = event else { return };
-            let Some(Dialog::Running { progress, password, .. }) = &mut state.home.update_dialog else {
+            let Some(Dialog::Running { progress, password }) = &mut state.home.update_dialog else {
                 return;
             };
             match message {
@@ -191,17 +141,13 @@ fn run<B: Backend + 'static>(state: &mut AnvilState<B>, operation: Operation) {
                     *password = Some(password::Password::new(connection, canceled));
                 }
                 installer::Event::Finished(true, _) => {
-                    state.home.update_dialog = Some(Dialog::Installed { reboot: false, switching });
+                    state.home.update_dialog = Some(Dialog::Installed { reboot: false });
                 }
                 installer::Event::Finished(false, true) => {
-                    state.home.update_dialog = Some(Dialog::Failed(if switching { "Switch canceled." } else { "Update canceled." }));
+                    state.home.update_dialog = Some(Dialog::Failed("Update canceled."));
                 }
                 installer::Event::Finished(false, false) => {
-                    state.home.update_dialog = Some(Dialog::Failed(if switching {
-                        "Could not switch. See state/login-manager.log."
-                    } else {
-                        "Update failed. See state/update.log."
-                    }));
+                    state.home.update_dialog = Some(Dialog::Failed("Update failed. See state/update.log."));
                 }
             }
             state.home.changed();
@@ -212,7 +158,7 @@ fn run<B: Backend + 'static>(state: &mut AnvilState<B>, operation: Operation) {
         state.home.changed();
         return;
     }
-    installer::run(state.home.root.clone(), operation, send);
+    installer::run(state.home.root.clone(), revision, send);
 }
 
 fn buttons(layout: Layout, dialog: &Dialog) -> Vec<(Rect, &'static str)> {
@@ -225,7 +171,6 @@ fn buttons(layout: Layout, dialog: &Dialog) -> Vec<(Rect, &'static str)> {
     }
     let pair = match dialog {
         Dialog::Available { .. } => Some(("Cancel", "Update")),
-        Dialog::Switch { .. } => Some(("Cancel", "Switch")),
         Dialog::Installed { .. } => Some(("No", "Reboot")),
         _ => None,
     };
@@ -298,12 +243,12 @@ impl Home {
             Keysym::Return | Keysym::KP_Enter | Keysym::space => {
                 let confirmed = matches!(
                     self.update_dialog,
-                    Some(Dialog::Available { install: true, .. } | Dialog::Switch { confirm: true, .. } | Dialog::Installed { reboot: true, .. })
+                    Some(Dialog::Available { install: true, .. } | Dialog::Installed { reboot: true })
                 );
                 self.dismiss_update(confirmed)
             }
             Keysym::Left | Keysym::Right => {
-                if let Some(Dialog::Available { install, .. } | Dialog::Switch { confirm: install, .. } | Dialog::Installed { reboot: install, .. }) =
+                if let Some(Dialog::Available { install, .. } | Dialog::Installed { reboot: install }) =
                     &mut self.update_dialog
                 {
                     *install = sym == Keysym::Right;
@@ -349,17 +294,8 @@ impl Home {
                 self.update_dialog = Some(Dialog::Running {
                     progress: 0,
                     password: None,
-                    switching: false,
                 });
                 HomeAction::InstallUpdate(revision)
-            }
-            Some(Dialog::Switch { manager, .. }) => {
-                self.update_dialog = Some(Dialog::Running {
-                    progress: 0,
-                    password: None,
-                    switching: true,
-                });
-                HomeAction::SwitchLoginManager(manager)
             }
             Some(Dialog::Installed { .. }) => HomeAction::run("systemctl", &["reboot"]),
             _ => HomeAction::None,
@@ -376,11 +312,6 @@ impl Home {
             Dialog::Checking(_) => ("Checking for updates…", None),
             Dialog::Current => ("Your system is up to date", None),
             Dialog::Available { .. } => ("Update available", Some("Do you want to install the update?")),
-            Dialog::Switch { manager, .. } => (
-                if *manager == "GDM" { "Switch to GDM?" } else { "Switch to SDDM?" },
-                Some("The new login manager starts on the next reboot."),
-            ),
-            Dialog::Running { switching: true, .. } => ("Switching login manager…", None),
             Dialog::Running { progress, .. } => {
                 let status = match progress {
                     0..=21 => "Checking the installed branch",
@@ -391,7 +322,6 @@ impl Home {
                 };
                 ("Updating", Some(status))
             }
-            Dialog::Installed { switching: true, .. } => ("Login manager changed", Some("Reboot now?")),
             Dialog::Installed { .. } => ("Update installed", Some("Reboot now?")),
             Dialog::Failed(message) => (*message, None),
         };
@@ -437,7 +367,7 @@ impl Home {
                 Align::Center,
             );
         }
-        if let Dialog::Running { progress, switching: false, .. } = dialog {
+        if let Dialog::Running { progress, .. } = dialog {
             let width = 860.;
             let height = layout.y(20.);
             let x = center - width / 2.;
@@ -453,7 +383,7 @@ impl Home {
         }
         let selection = usize::from(matches!(
             dialog,
-            Dialog::Available { install: true, .. } | Dialog::Switch { confirm: true, .. } | Dialog::Installed { reboot: true, .. }
+            Dialog::Available { install: true, .. } | Dialog::Installed { reboot: true }
         ));
         for (index, (Rect(x, y, w, h), caption)) in buttons(layout, dialog).into_iter().enumerate() {
             rounded(cr, x, y, w, h, h / 2.);
@@ -481,21 +411,6 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn switching_login_manager_requires_confirmation() {
-        let mut home = Home::new();
-        home.page = Page::Settings;
-        let dialog = || Dialog::Switch { manager: "SDDM", confirm: false };
-        home.update_dialog = Some(dialog());
-        assert!(matches!(home.press_update(Keysym::Return), HomeAction::None));
-        assert!(home.update_dialog.is_none());
-
-        home.update_dialog = Some(dialog());
-        home.press_update(Keysym::Right);
-        assert!(matches!(home.press_update(Keysym::Return), HomeAction::SwitchLoginManager("SDDM")));
-        assert!(matches!(home.update_dialog, Some(Dialog::Running { switching: true, .. })));
-    }
 
     #[test]
     fn update_prompt_checks_and_requires_explicit_confirmation() {

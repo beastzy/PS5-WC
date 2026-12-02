@@ -1,0 +1,13 @@
+[Unit]
+Description=PS5-WC @GREETER@ greeter switch socket
+
+[Socket]
+ListenStream=/run/ps5-wc-login-manager-@GREETER@.sock
+SocketUser=@USER@
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -7,7 +7,17 @@ QtObject {
     property bool controllerEnabled: true
     property bool audioEnabled: false
     readonly property bool connected: pad.connected
+    readonly property bool managerAvailable: manager.available
     signal action(string name)
+    signal managerFinished(bool success)
+
+    function changeManager(target) {
+        manager.request(target)
+    }
+
+    property Input.GreeterLoginManager manager: Input.GreeterLoginManager {
+        onFinished: success => bridge.managerFinished(success)
+    }
 
     function cue(name) {
         sound.cue(name)

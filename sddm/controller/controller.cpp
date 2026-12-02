@@ -1,4 +1,6 @@
 #include <QFile>
+#include <QFileInfo>
+#include <QProcess>
 #include <QTimer>
 #include <QUrl>
 #include <QQmlExtensionPlugin>
@@ -263,6 +265,47 @@ private:
     bool ownsAudio = false;
 };
 
+class GreeterLoginManager : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool available READ available CONSTANT)
+public:
+    using QObject::QObject;
+
+    bool available() const {
+        return QFileInfo::exists("/usr/libexec/ps5-wc-login-manager-beta")
+            && QFileInfo::exists("/run/ps5-wc-login-manager-sddm.sock");
+    }
+
+    Q_INVOKABLE void request(const QString &manager) {
+        if (pending || (manager != "GDM" && manager != "SDDM"))
+            return;
+
+        auto *process = new QProcess(this);
+        pending = process;
+        connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this, process](int code, QProcess::ExitStatus status) {
+            complete(process, code == 0 && status == QProcess::NormalExit);
+        });
+        connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                complete(process, false);
+        });
+        process->start("/usr/libexec/ps5-wc-login-manager-beta", {"request", manager});
+    }
+
+signals:
+    void finished(bool success);
+
+private:
+    void complete(QProcess *process, bool success) {
+        pending = nullptr;
+        process->deleteLater();
+        emit finished(success);
+    }
+
+    QProcess *pending = nullptr;
+};
+
 class ControllerPlugin : public QQmlExtensionPlugin {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID QQmlExtensionInterface_iid)
@@ -271,6 +314,7 @@ public:
     void registerTypes(const char *uri) override {
         qmlRegisterType<Controller>(uri, 1, 0, "Controller");
         qmlRegisterType<GreeterAudio>(uri, 1, 0, "GreeterAudio");
+        qmlRegisterType<GreeterLoginManager>(uri, 1, 0, "GreeterLoginManager");
     }
 };
 

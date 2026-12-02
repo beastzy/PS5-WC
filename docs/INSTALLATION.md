@@ -84,22 +84,17 @@ checkout installed it.
 
 ### Switch between GDM and SDDM
 
-On systemd installations with both GDM and SDDM present, the beta installer
-registers a separate session for each target manager. In the PS5-WC SDDM
-theme, open **Change Login Manager** and choose **GDM** or **SDDM**. The
-desktop-session list stays separate. In GDM, select your user and choose the
-**Change Login Manager** entry for the target manager from the session gear
-before signing in.
+On systemd installations with both managers present, the beta installer
+enables **Change Login Manager** on the PS5-WC SDDM screen and adds a
+switch-user icon to GDM's top bar on supported GNOME Shell versions.
+Choose **GDM** or **SDDM**, then confirm **Switch and Restart** at the
+login screen. The switch is available to the active local greeter on
+seat0. Restart still follows the system's usual power permissions.
 
-Sign in as usual, confirm the target manager and authorize the change with
-your administrator password. The new manager starts on the next reboot.
-Choosing **No** at the reboot prompt leaves your current session running.
-After signing in through GDM again, choose your preferred desktop session
-from the gear if the switch session is still selected.
-
-If you install the other manager later, rerun `./install-session` once to
-register the switch. The installer requires a standard systemd display
-manager alias and respects masked or administrator-managed services.
+Re-run the beta installer if you add a second manager later. The GDM
+button requires GNOME Shell 45–51 and a supported greeter dconf profile.
+Uninstalling removes the controls and keeps the currently configured
+login manager.
 
 ## Update or remove
 

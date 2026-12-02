@@ -18,6 +18,9 @@ Rectangle {
     property bool keyboardSubmitted: false
     property bool loginComplete: false
     property string requestedManager: ""
+    property bool changingManager: false
+    property string managerMessage: ""
+    readonly property bool managerAvailable: controller.item && controller.item.managerAvailable
     readonly property bool controllerEnabled: typeof config !== "undefined" && config.boolValue("ControllerEnabled")
     readonly property bool audioEnabled: typeof config !== "undefined" && config.boolValue("AudioEnabled")
     readonly property bool startupEnabled: typeof config !== "undefined" && config.boolValue("StartupIntroEnabled")
@@ -91,29 +94,36 @@ Rectangle {
 
     function submit() {
         const name = loginName || manual.text.trim()
-        const session = requestedManager ? managerIndex(requestedManager) : sessions.currentIndex
-        if (!name || busy || session < 0) return
+        if (!name || busy || sessions.currentIndex < 0) return
         keyboardSubmitted = keyboard.activeFocus
         if (!keyboardSubmitted) cue("select")
         busy = true
         error = ""
-        sddm.login(name, password.text, session)
+        sddm.login(name, password.text, sessions.currentIndex)
         password.clear()
     }
-    function managerIndex(manager) {
-        return sessions.find("Change Login Manager (" + manager + ")")
-    }
-
-    function isManagerSession(name) {
-        return name === "Switch Login Manager" ||
-               name === "Change Login Manager (GDM)" || name === "Change Login Manager (SDDM)"
-    }
-
     function selectManager(manager) {
-        if (managerIndex(manager) < 0) return
+        if (!managerAvailable || changingManager) return
         requestedManager = manager
+        managerMessage = ""
         cue("select")
-        managerChooser.close()
+        confirmManager.forceActiveFocus()
+    }
+
+    function changeManager() {
+        if (!requestedManager || !managerAvailable || changingManager) return
+        changingManager = true
+        managerMessage = qsTr("Changing login manager…")
+        controller.item.changeManager(requestedManager)
+    }
+
+    function managerFinished(success) {
+        changingManager = false
+        managerMessage = success ? qsTr("Login manager changed. Restart to use it.")
+                                 : qsTr("Could not change the login manager.")
+        requestedManager = ""
+        gdmChoice.forceActiveFocus()
+        if (success && sddm.canReboot) sddm.reboot()
     }
 
     function controllerAction(action) {
@@ -123,7 +133,18 @@ Rectangle {
         }
         if (busy || powerMenu.opened) return
         if (managerChooser.opened) {
-            if (action === "back") managerChooser.close()
+            if (changingManager) return
+            if (action === "back") {
+                managerChooser.close()
+                return
+            }
+            if (requestedManager) {
+                if (action === "up") confirmManager.forceActiveFocus()
+                if (action === "down") cancelManager.forceActiveFocus()
+                if (action === "select" && cancelManager.activeFocus) managerChooser.close()
+                else if (action === "select") changeManager()
+                return
+            }
             if (action === "up" && gdmChoice.enabled) gdmChoice.forceActiveFocus()
             if (action === "down" && sddmChoice.enabled) sddmChoice.forceActiveFocus()
             if (action === "select" && gdmChoice.activeFocus) selectManager("GDM")
@@ -175,7 +196,7 @@ Rectangle {
         id: controller
         // The installed theme contains the compiled plugin. Source previews
         // can also run without it.
-        source: root.controllerEnabled || root.audioEnabled ? "ControllerBridge.qml" : ""
+        source: "ControllerBridge.qml"
         onLoaded: {
             item.active = Qt.binding(() => root.Window.window !== null && root.Window.window.active)
             item.controllerEnabled = Qt.binding(() => root.controllerEnabled)
@@ -185,6 +206,7 @@ Rectangle {
     Connections {
         target: controller.item
         function onAction(name) { root.controllerAction(name) }
+        function onManagerFinished(success) { root.managerFinished(success) }
     }
     Connections {
         target: sddm
@@ -192,9 +214,6 @@ Rectangle {
             // Some display servers retain the greeter during the session handoff.
             // Clear its pending state so it can be reused if the session exits.
             root.loginComplete = true
-            root.requestedManager = ""
-            if (root.isManagerSession(sessions.currentText))
-                sessions.currentIndex = Math.max(0, sessions.find("PS5-WC Beta"))
             root.busy = false
             root.back(false)
         }
@@ -411,21 +430,9 @@ Rectangle {
             font.pixelSize: 19 * root.u
             model: sessionModel
             textRole: "name"
-            currentIndex: {
-                const previous = sessionModel.lastIndex
-                if (previous >= 0 && previous < count && !root.isManagerSession(textAt(previous)))
-                    return previous
-                const regular = find("PS5-WC Beta")
-                return regular >= 0 ? regular : (count ? 0 : -1)
-            }
+            currentIndex: sessionModel.lastIndex >= 0 && sessionModel.lastIndex < count ? sessionModel.lastIndex : (count ? 0 : -1)
             enabled: !root.busy
-            onCurrentIndexChanged: {
-                if (activeFocus) {
-                    root.requestedManager = ""
-                    root.cue("move")
-                }
-            }
-            onActivated: root.requestedManager = ""
+            onCurrentIndexChanged: if (activeFocus) root.cue("move")
             Accessible.name: qsTr("Desktop session")
             Keys.onDownPressed: event => {
                 if (popup.opened || !loginManager.visible) event.accepted = false
@@ -460,15 +467,6 @@ Rectangle {
             Keys.onReturnPressed: managerChooser.open()
             onClicked: managerChooser.open()
         }
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: loginManager.top
-            anchors.bottomMargin: 20 * root.u
-            visible: root.requestedManager !== ""
-            color: "#e4e3e6"
-            text: qsTr("Sign in to continue switching to %1").arg(root.requestedManager)
-            font.pixelSize: 22 * root.u
-        }
         Popup {
             id: managerChooser
             parent: Overlay.overlay
@@ -478,15 +476,13 @@ Rectangle {
             modal: true
             focus: true
             padding: 25 * root.u
-            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            closePolicy: root.changingManager ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
             onOpened: {
+                root.requestedManager = ""
+                root.managerMessage = ""
                 if (gdmChoice.enabled) gdmChoice.forceActiveFocus()
-                else if (sddmChoice.enabled) sddmChoice.forceActiveFocus()
             }
-            onClosed: {
-                if (root.requestedManager) picker.forceActiveFocus()
-                else loginManager.forceActiveFocus()
-            }
+            onClosed: loginManager.forceActiveFocus()
             background: Rectangle {
                 color: "#24252b"
                 radius: 14 * root.u
@@ -506,7 +502,8 @@ Rectangle {
                     width: parent.width
                     unit: root.u
                     text: "GDM"
-                    enabled: sessions.count > 0 && root.managerIndex(text) >= 0
+                    visible: !root.requestedManager
+                    enabled: root.managerAvailable
                     opacity: enabled ? 1.0 : 0.5
                     KeyNavigation.down: sddmChoice
                     Keys.onReturnPressed: root.selectManager(text)
@@ -517,7 +514,8 @@ Rectangle {
                     width: parent.width
                     unit: root.u
                     text: "SDDM"
-                    enabled: sessions.count > 0 && root.managerIndex(text) >= 0
+                    visible: !root.requestedManager
+                    enabled: root.managerAvailable
                     opacity: enabled ? 1.0 : 0.5
                     KeyNavigation.up: gdmChoice
                     Keys.onReturnPressed: root.selectManager(text)
@@ -525,11 +523,34 @@ Rectangle {
                 }
                 Text {
                     width: parent.width
-                    visible: !gdmChoice.enabled || !sddmChoice.enabled
+                    visible: text.length > 0
                     color: "#d4d5d8"
                     wrapMode: Text.WordWrap
-                    text: qsTr("Unavailable choices require both managers and the updated PS5-WC session entries.")
+                    text: root.managerMessage ||
+                          (root.requestedManager ? qsTr("Switch to %1 and restart?").arg(root.requestedManager) :
+                          (root.managerAvailable ? "" : qsTr("Switching requires both managers and the PS5-WC greeter switch service.")))
                     font.pixelSize: 17 * root.u
+                }
+                ActionButton {
+                    id: confirmManager
+                    width: parent.width
+                    unit: root.u
+                    text: qsTr("Switch and Restart")
+                    visible: root.requestedManager !== ""
+                    enabled: !root.changingManager
+                    KeyNavigation.down: cancelManager
+                    Keys.onReturnPressed: root.changeManager()
+                    onClicked: root.changeManager()
+                }
+                ActionButton {
+                    id: cancelManager
+                    width: parent.width
+                    unit: root.u
+                    text: qsTr("Cancel")
+                    visible: root.requestedManager !== "" && !root.changingManager
+                    KeyNavigation.up: confirmManager
+                    Keys.onReturnPressed: managerChooser.close()
+                    onClicked: managerChooser.close()
                 }
             }
         }

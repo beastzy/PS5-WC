@@ -2,6 +2,10 @@
 """Select the next boot's login manager after administrator approval."""
 import fcntl
 import os
+import pwd
+import socket
+import struct
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -11,6 +15,9 @@ DEBIAN_DEFAULT = Path("/etc/X11/default-display-manager")
 UNITS = {"GDM": ("gdm3", "gdm"), "SDDM": ("sddm",)}
 VENDOR_DIRECTORIES = (Path("/usr/lib/systemd/system"), Path("/lib/systemd/system"))
 DAEMON_DIRECTORIES = (Path("/usr/sbin"), Path("/usr/bin"))
+GREETERS = {"sddm": ("sddm", "sddm-greeter"),
+            "gdm": ("gdm", "gdm-launch-environment"),
+            "Debian-gdm": ("gdm", "gdm-launch-environment")}
 
 
 def available_units():
@@ -88,22 +95,86 @@ def switch(label, name, unit):
             raise
 
 
-def main(args):
-    if args in (["next"], ["current"]):
-        _, current = configuration()
-        print(current if args == ["current"] else ("GDM" if current == "SDDM" else "SDDM"))
-        return
-    if len(args) != 2 or args[0] != "switch" or args[1] not in UNITS:
-        raise ValueError("Usage: ps5-wc-login-manager-beta current | next | switch GDM | switch SDDM")
+def switch_as_root(label):
     if os.geteuid() != 0:
         raise ValueError("Administrator approval is required.")
     lock = Path("/run/ps5-wc-login-manager-beta.lock")
     with lock.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         units, current = configuration()
-        label = args[1]
         if current != label:
             switch(label, *units[label])
+
+
+def run_loginctl(*args):
+    return subprocess.run(["/usr/bin/loginctl", *args], timeout=4, check=True,
+                          text=True, capture_output=True).stdout
+
+
+def active_greeter(uid):
+    account = pwd.getpwuid(uid).pw_name
+    if account not in GREETERS:
+        return False
+    _, service = GREETERS[account]
+    for line in run_loginctl("list-sessions", "--no-legend", "--no-pager").splitlines():
+        fields = line.split()
+        if len(fields) < 2 or fields[1] != str(uid):
+            continue
+        # Read individually named properties, independent of column order in
+        # list-sessions, which differs across supported systemd releases.
+        session = run_loginctl("show-session", "--no-pager", "-p", "Class", "-p", "Service",
+                               "-p", "Remote", "-p", "Active", "-p", "Seat", "--", fields[0])
+        values = dict(line.split("=", 1) for line in session.splitlines() if "=" in line)
+        if (values.get("Class") == "greeter" and values.get("Service") == service
+                and values.get("Remote") == "no" and values.get("Active") == "yes"
+                and values.get("Seat") == "seat0"):
+            return True
+    return False
+
+
+def serve(connection):
+    connection.settimeout(4)
+    _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    try:
+        if not active_greeter(uid):
+            raise ValueError("Switching is available only at the active local login screen.")
+        with connection.makefile("rb") as stream:
+            target = stream.readline(16)
+        if target not in (b"GDM\n", b"SDDM\n"):
+            raise ValueError("Invalid login manager.")
+        switch_as_root(target.decode("ascii").strip())
+        connection.sendall(b"OK\n")
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
+        print(f"Login manager switch: {error}", file=sys.stderr)
+        connection.sendall(b"Could not change the login manager.\n")
+
+
+def request(label):
+    account = pwd.getpwuid(os.getuid()).pw_name
+    if account not in GREETERS:
+        raise ValueError("Use Change Login Manager at the login screen.")
+    greeter, _ = GREETERS[account]
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(10)
+        connection.connect(f"/run/ps5-wc-login-manager-{greeter}.sock")
+        connection.sendall(f"{label}\n".encode("ascii"))
+        with connection.makefile("rb") as stream:
+            reply = stream.readline(256)
+        if reply != b"OK\n":
+            raise ValueError(reply.decode("utf-8", errors="replace").strip() or "No response from the switch service.")
+
+
+def main(args):
+    if args in (["next"], ["current"]):
+        _, current = configuration()
+        print(current if args == ["current"] else ("GDM" if current == "SDDM" else "SDDM"))
+    elif args == ["serve"] and os.geteuid() == 0:
+        with socket.socket(fileno=0) as connection:
+            serve(connection)
+    elif len(args) == 2 and args[0] == "request" and args[1] in UNITS:
+        request(args[1])
+    else:
+        raise ValueError("Usage: ps5-wc-login-manager-beta current | next | request GDM | request SDDM")
 
 
 if __name__ == "__main__":

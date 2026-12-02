@@ -25,8 +25,6 @@ use smithay::reexports::{
     },
 };
 
-use super::{Operation, LOGIN_MANAGER_HELPER};
-
 #[derive(Debug)]
 pub(super) enum Event {
     Progress(u8),
@@ -51,10 +49,10 @@ fn socket_dir() -> io::Result<SocketDir> {
     Ok(SocketDir(path))
 }
 
-pub(super) fn run(root: PathBuf, operation: Operation, send: Sender<Event>) {
+pub(super) fn run(root: PathBuf, revision: String, send: Sender<Event>) {
     thread::spawn(move || {
         let canceled = Arc::new(AtomicBool::new(false));
-        let result = apply(&root, operation, &send, &canceled);
+        let result = apply(&root, &revision, &send, &canceled);
         if let Err(error) = &result {
             tracing::warn!(%error, "Could not run the updater");
         }
@@ -65,32 +63,20 @@ pub(super) fn run(root: PathBuf, operation: Operation, send: Sender<Event>) {
     });
 }
 
-fn apply(root: &Path, operation: Operation, send: &Sender<Event>, canceled: &Arc<AtomicBool>) -> io::Result<bool> {
+fn apply(root: &Path, revision: &str, send: &Sender<Event>, canceled: &Arc<AtomicBool>) -> io::Result<bool> {
     let directory = socket_dir()?;
     let path = directory.0.join("askpass");
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
-    let (mut command, log_file) = match operation {
-        Operation::Update(revision) => {
-            let mut command = Command::new(root.join("bin/ps5-wc-updates"));
-            command.args(["apply", &revision]);
-            (command, "state/update.log")
-        }
-        Operation::LoginManager(manager) => {
-            let mut command = Command::new("/usr/bin/sudo");
-            command.args(["-A", "--", LOGIN_MANAGER_HELPER, "switch", manager])
-                .env("SUDO_ASKPASS", root.join("bin/ps5-wc-askpass"));
-            (command, "state/login-manager.log")
-        }
-    };
-    fs::create_dir_all(root.join("state"))?;
     let mut log = OpenOptions::new()
         .create(true)
         .truncate(true)
         .write(true)
         .mode(0o600)
-        .open(root.join(log_file))?;
+        .open(root.join("state/update.log"))?;
+    let mut command = Command::new(root.join("bin/ps5-wc-updates"));
     command
+        .args(["apply", revision])
         .current_dir(root)
         .env("PS5_WC_UPDATE_SOCKET", &path)
         .stdin(Stdio::null())
@@ -170,7 +156,7 @@ mod tests {
         fs::set_permissions(&updater, fs::Permissions::from_mode(0o700)).unwrap();
 
         let (send, receive) = smithay::reexports::calloop::channel::channel();
-        run(root.0.clone(), Operation::Update("fixture".into()), send);
+        run(root.0.clone(), "fixture".into(), send);
         let end = std::time::Instant::now() + Duration::from_secs(5);
         let mut progress = false;
         let mut password = false;

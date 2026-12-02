@@ -22,10 +22,6 @@ fi
 
 desktop=$("$root/install-session" --print)
 launcher=$(printf '%s\n' "$desktop" | sed -n '/^Exec=/p')
-switch_launcher=$("$root/install-session" --print-login-manager | sed -n '/^Exec=/p')
-gdm_launcher=$("$root/install-session" --print-login-manager GDM | sed -n '/^Exec=/p')
-sddm_launcher=$("$root/install-session" --print-login-manager SDDM | sed -n '/^Exec=/p')
-removed_switch=false
 legacy_launcher="Exec=\"$root/start\" --session-picker"
 set -- "$session_dir"/*.desktop
 if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
@@ -33,14 +29,8 @@ if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
 fi
 for entry do
     [ -f "$entry" ] && [ ! -L "$entry" ] || continue
-    if grep -Fxq -e 'Name=Switch Login Manager' -e 'Name=Change Login Manager (GDM)' \
-        -e 'Name=Change Login Manager (SDDM)' "$entry" &&
-        grep -Fxq -e "$switch_launcher" -e "$gdm_launcher" -e "$sddm_launcher" -- "$entry"; then
-        removed_switch=true
-    else
-        grep -Fxq 'Name=PS5-WC Beta' "$entry" || continue
-        grep -Fxq -e "$launcher" -e "$legacy_launcher" -- "$entry" || continue
-    fi
+    grep -Fxq 'Name=PS5-WC Beta' "$entry" || continue
+    grep -Fxq -e "$launcher" -e "$legacy_launcher" -- "$entry" || continue
     if "$dry_run"; then
         printf 'Would remove session: %s\n' "$entry"
     else
@@ -48,15 +38,6 @@ for entry do
         printf 'Removed session: %s\n' "$entry"
     fi
 done
-
-helper=/usr/libexec/ps5-wc-login-manager-beta
-if "$removed_switch" && [ -f "$helper" ] && [ ! -L "$helper" ]; then
-    if "$dry_run"; then
-        printf 'Would remove login manager helper: %s\n' "$helper"
-    else
-        sudo rm -f -- "$helper"
-    fi
-fi
 
 rule=/etc/udev/rules.d/70-ps5-wc-cyclone.rules
 if [ -f "$root/state/installed-cyclone-rule" ] &&
@@ -72,12 +53,14 @@ fi
 
 if "$dry_run"; then
     "$root/bin/ps5-wc-sddm-theme" uninstall --dry-run
+    "$root/bin/ps5-wc-greeter-switch" uninstall --dry-run
     "$root/bin/ps5-wc-boot" uninstall --dry-run
     if [ -f "$root/state/update-source.json" ]; then
         printf 'Would remove update source: %s\n' "$root/state/update-source.json"
     fi
 else
     "$root/bin/ps5-wc-sddm-theme" uninstall
+    "$root/bin/ps5-wc-greeter-switch" uninstall
     "$root/bin/ps5-wc-boot" uninstall
     rm -f -- "$root/state/update-source.json" "$root/state/installed-cyclone-rule" "$root/state/installed-profile"
 fi

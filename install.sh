@@ -183,6 +183,7 @@ fi
 
 if "$theme_only"; then
     run "$root/bin/ps5-wc-sddm-theme" install
+    run "$root/bin/ps5-wc-greeter-switch" install
     if "$dry_run"; then
         "$root/bin/ps5-wc-boot" uninstall --dry-run
     else
@@ -232,6 +233,7 @@ progress 90
 run "$root/install-session" --session-id "$session_id"
 if [ "$theme" = yes ]; then
     run "$root/bin/ps5-wc-sddm-theme" install
+    run "$root/bin/ps5-wc-greeter-switch" install
 fi
 rule=70-ps5-wc-cyclone.rules
 if ! cmp -s "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"; then

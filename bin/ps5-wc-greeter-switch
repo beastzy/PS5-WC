@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Install PS5-WC's local, greeter-only GDM and SDDM switch."""
+import argparse
+import ast
+import configparser
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data/system"
+HELPER_NAME = "ps5-wc-login-manager-beta"
+HELPER = Path("/usr/libexec") / HELPER_NAME
+UNIT_DIR = Path("/etc/systemd/system")
+SERVICE = "ps5-wc-login-manager-request@.service"
+SOCKETS = {name: f"ps5-wc-login-manager-{name}.socket" for name in ("gdm", "sddm")}
+SERVICES = {name: socket.removesuffix(".socket") + "@.service" for name, socket in SOCKETS.items()}
+OWNER = HELPER.with_name(".ps5-wc-greeter-switch")
+UUID = "ps5-wc-login-manager@ps5-wc.local"
+EXTENSION_DIR = Path("/usr/share/gnome-shell/extensions") / UUID
+EXTENSIONS = ROOT / "gdm/login-manager"
+DEBIAN_DCONF = Path("/usr/share/gdm/dconf")
+SYSTEM_DCONF = Path("/etc/dconf/db/gdm.d")
+DCONF_NAME = "99-ps5-wc-login-manager"
+OWNERSHIP = f"# Installed by {ROOT}\n"
+
+
+def account_exists(name):
+    try:
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("install", "uninstall"))
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    sudo = ["sudo", "-A"] if os.environ.get("PS5_WC_UPDATE_SOCKET") else ["sudo"]
+
+    def run(*command):
+        if args.dry_run:
+            print("Would run:", *command)
+        else:
+            subprocess.run([*sudo, *command], check=True)
+
+    def install(source, destination, mode="644"):
+        if destination.is_symlink():
+            parser.exit(1, f"Preserved existing symlink: {destination}\n")
+        if destination.is_file() and destination.read_bytes() == source.read_bytes():
+            return
+        run("install", f"-Dm{mode}", "--", source, destination)
+
+    if OWNER.is_symlink() or (OWNER.exists() and OWNER.read_text() != OWNERSHIP):
+        print(f"Preserved the login manager switch owned by {OWNER}.")
+        return
+
+    if args.action == "uninstall":
+        if not OWNER.is_file():
+            return
+        sockets = [unit for unit in SOCKETS.values() if (UNIT_DIR / unit).is_file()]
+        if sockets:
+            run("systemctl", "disable", "--now", *sockets)
+        paths = [HELPER, OWNER, *(UNIT_DIR / name for name in (*sockets, *SERVICES.values()))]
+        paths += [EXTENSION_DIR / name for name in ("extension.js", "metadata.json")]
+        paths += [DEBIAN_DCONF / DCONF_NAME, SYSTEM_DCONF / DCONF_NAME]
+        run("rm", "-f", "--", *(path for path in paths if path.is_file() and not path.is_symlink()))
+        if SYSTEM_DCONF.is_dir():
+            run("dconf", "update")
+        run("systemctl", "daemon-reload")
+        return
+
+    check = subprocess.run([DATA / HELPER_NAME, "current"], capture_output=True, text=True)
+    if check.returncode:
+        print(f"Greeter switch unavailable: {check.stderr.strip()}")
+        return
+    gdm_user = next((name for name in ("Debian-gdm", "gdm") if account_exists(name)), None)
+    if not gdm_user or not account_exists("sddm"):
+        print("Greeter switch requires the system accounts for GDM and SDDM.")
+        return
+
+    with tempfile.TemporaryDirectory(prefix="ps5wc-greeter-switch-") as temporary:
+        tmp = Path(temporary)
+        marker = tmp / "owner"
+        marker.write_text(OWNERSHIP)
+        install(marker, OWNER)
+        install(DATA / HELPER_NAME, HELPER, "755")
+        template = (DATA / "ps5-wc-login-manager.socket.in").read_text()
+        for greeter, user in (("gdm", gdm_user), ("sddm", "sddm")):
+            install(DATA / SERVICE, UNIT_DIR / SERVICES[greeter])
+            path = tmp / SOCKETS[greeter]
+            path.write_text(template.replace("@GREETER@", greeter).replace("@USER@", user))
+            install(path, UNIT_DIR / path.name)
+        if install_gdm_ui(tmp, gdm_user, install) == SYSTEM_DCONF:
+            run("dconf", "update")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", "--now", *SOCKETS.values())
+
+    # Migrate only entries that launch this checkout as a switch session.
+    roots = [Path(os.environ.get("PS5_WC_SESSION_DIR", "/usr/share/wayland-sessions"))]
+    if not os.environ.get("PS5_WC_SESSION_DIR"):
+        roots.append(Path("/usr/local/share/wayland-sessions"))
+    for directory in roots:
+        for suffix in ("", "-GDM", "-SDDM"):
+            path = directory / f"ps5-wc-login-manager{suffix}.desktop"
+            launchers = {f'Exec={ROOT}/start', f'Exec="{ROOT}/start"'}
+            if path.is_file() and not path.is_symlink() and any(
+                line.partition(" --session-picker --login-manager")[0] in launchers
+                and " --session-picker --login-manager" in line
+                for line in path.read_text().splitlines()
+            ):
+                run("rm", "-f", "--", path)
+
+
+def install_gdm_ui(tmp, user, install):
+    shell = shutil.which("gnome-shell")
+    if not shell:
+        return None
+    version = subprocess.run([shell, "--version"], capture_output=True, text=True)
+    major = re.search(r"GNOME Shell (\d+)", version.stdout)
+    supported = range(45, 52)
+    if not major or int(major[1]) not in supported:
+        print("The GDM button requires GNOME Shell 45–51.")
+        return None
+
+    if user == "Debian-gdm" and DEBIAN_DCONF.is_dir():
+        directory = DEBIAN_DCONF
+    else:
+        profile = next((path for path in (Path("/etc/dconf/profile/gdm"), Path("/usr/share/dconf/profile/gdm"))
+                        if path.is_file()), None)
+        if not profile or "system-db:gdm" not in profile.read_text().splitlines():
+            print("The GDM button requires a greeter dconf profile with system-db:gdm.")
+            return None
+        directory = SYSTEM_DCONF
+
+    defaults = configparser.ConfigParser(strict=False, interpolation=None)
+    files = [path for path in sorted(directory.glob("*"))
+             if path.is_file() and path.name != DCONF_NAME and not path.name.startswith(".")]
+    try:
+        defaults.read(files)
+        value = defaults.get("org/gnome/shell", "enabled-extensions", fallback="[]").removeprefix("@as ")
+        extensions = ast.literal_eval(value)
+        if not isinstance(extensions, list) or any(not isinstance(item, str) for item in extensions):
+            raise ValueError
+    except (configparser.Error, SyntaxError, ValueError):
+        print("Preserved an existing GDM extension configuration the installer could not read.")
+        return None
+    if UUID not in extensions:
+        extensions.append(UUID)
+    for name in ("extension.js", "metadata.json"):
+        install(EXTENSIONS / name, EXTENSION_DIR / name)
+    config = tmp / DCONF_NAME
+    config.write_text(f"{OWNERSHIP}[org/gnome/shell]\nenabled-extensions={extensions!r}\n")
+    install(config, directory / DCONF_NAME)
+    return directory
+
+
+if __name__ == "__main__":
+    main()

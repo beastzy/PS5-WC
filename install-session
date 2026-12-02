@@ -47,25 +47,6 @@ Type=Application
 EOF
 }
 
-switch_entry() {
-    target=${1:-}
-    name="Switch Login Manager"
-    if [ -n "$target" ]; then name="Change Login Manager ($target)"; fi
-    cat <<EOF
-[Desktop Entry]
-Name=$name
-Comment=Switch between GDM and SDDM after signing in
-Exec=$launcher --session-picker --login-manager${target:+ $target}
-Type=Application
-EOF
-}
-
-if [ "${1:-}" = --print-login-manager ]; then
-    case "${2:-}:$#" in
-        :1|GDM:2|SDDM:2) switch_entry "${2:-}"; exit 0 ;;
-    esac
-fi
-
 if [ "${1:-}" = --print ] && [ "$#" -eq 1 ]; then
     entry
     exit 0
@@ -80,19 +61,17 @@ if revision=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null); then
     fi
 fi
 desktop=$(mktemp -d)
-switch_id=ps5-wc-login-manager
-trap 'rm -f -- "$desktop/$id.desktop" "$desktop/$switch_id-GDM.desktop" "$desktop/$switch_id-SDDM.desktop"; rmdir -- "$desktop"' 0
+trap 'rm -f -- "$desktop/$id.desktop"; rmdir -- "$desktop"' 0
 entry > "$desktop/$id.desktop"
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$desktop/$id.desktop"
 fi
 session_dir=${PS5_WC_SESSION_DIR:-/usr/share/wayland-sessions}
 install_entry() {
-    entry_source=${2:-"$desktop/$id.desktop"}
     if [ "$(id -u)" = 0 ]; then
-        install -Dm644 -- "$entry_source" "$1"
+        install -Dm644 -- "$desktop/$id.desktop" "$1"
     else
-        sudo install -Dm644 -- "$entry_source" "$1"
+        sudo install -Dm644 -- "$desktop/$id.desktop" "$1"
     fi
     printf 'Registered PS5-WC in %s\n' "$1"
 }
@@ -107,42 +86,4 @@ if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
         grep -Fxq -- "Exec=\"$root/start\" --session-picker" "$legacy"; then
         install_entry "$legacy"
     fi
-fi
-
-helper=/usr/libexec/ps5-wc-login-manager-beta
-source_helper=$root/data/system/ps5-wc-login-manager-beta
-if switch_check=$("$source_helper" next 2>&1); then
-    [ ! -L "$helper" ] || { printf 'Preserved existing login manager helper at %s\n' "$helper"; exit 0; }
-    if ! cmp -s "$source_helper" "$helper"; then
-        if [ "$(id -u)" = 0 ]; then
-            install -Dm755 -- "$source_helper" "$helper"
-        else
-            sudo install -Dm755 -- "$source_helper" "$helper"
-        fi
-    fi
-    for manager in GDM SDDM; do
-        switch_file=$switch_id-$manager.desktop
-        switch_dest=$session_dir/$switch_file
-        switch_entry "$manager" > "$desktop/$switch_file"
-        if command -v desktop-file-validate >/dev/null 2>&1; then
-            desktop-file-validate "$desktop/$switch_file"
-        fi
-        if [ ! -e "$switch_dest" ] && [ ! -L "$switch_dest" ]; then
-            install_entry "$switch_dest" "$desktop/$switch_file"
-        fi
-    done
-    previous_switch=$session_dir/$switch_id.desktop
-    if [ -f "$previous_switch" ] && [ ! -L "$previous_switch" ] &&
-        cmp -s "$desktop/$switch_id-GDM.desktop" "$session_dir/$switch_id-GDM.desktop" &&
-        cmp -s "$desktop/$switch_id-SDDM.desktop" "$session_dir/$switch_id-SDDM.desktop" &&
-        grep -Fxq 'Name=Switch Login Manager' "$previous_switch" &&
-        grep -Fxq "Exec=$launcher --session-picker --login-manager" "$previous_switch"; then
-        if [ "$(id -u)" = 0 ]; then
-            rm -f -- "$previous_switch"
-        else
-            sudo rm -f -- "$previous_switch"
-        fi
-    fi
-else
-    printf 'Login manager switch unavailable: %s\n' "$switch_check"
 fi

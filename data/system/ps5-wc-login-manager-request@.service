@@ -1,0 +1,15 @@
+[Unit]
+Description=PS5-WC login manager switch request
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/ps5-wc-login-manager-beta serve
+StandardInput=socket
+StandardOutput=journal
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/systemd/system /run -/etc/X11
+RuntimeMaxSec=15
