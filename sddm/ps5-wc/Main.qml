@@ -275,18 +275,34 @@ Rectangle {
         artwork: Qt.resolvedUrl("intro-background.png")
         warmOpacity: !root.profilesReady ? 0 : startup.warmOpacity
         blueOpacity: startup.blueOpacity
-        elapsed: startup.showing ? startup.elapsed : startup.duration
-        idleMotion: root.profilesReady && !startup.showing && !root.loginComplete
+        elapsed: startup.playingBackdrop ? startup.elapsed : startup.backdropEnd
+        idleMotion: root.profilesReady && !startup.playingBackdrop && !root.loginComplete
                     && root.Window.window !== null && root.Window.window.active
     }
     AnimatedImage {
+        id: bootParticles
+        readonly property real startTime: 9.673
         anchors.fill: parent
-        // Particle sweep from https://www.youtube.com/watch?v=k_6M31kHTzk (9.843–13.380).
-        source: startup.showing ? "boot-particles.webp" : ""
-        playing: startup.showing && startup.elapsed >= 9.673 && startup.elapsed < 13.64
-        opacity: startup.fade(9.84, 10.06) * (1 - startup.fade(13.19, 13.63))
+        // Particle sweep and profile backdrop from https://www.youtube.com/watch?v=k_6M31kHTzk.
+        // The source profile widgets are masked so only local sign-in UI is shown.
+        source: startup.playingBackdrop ? "boot-particles.webp" : ""
+        playing: startup.playingBackdrop && startup.elapsed >= startTime
+        opacity: startup.fade(9.84, 10.06) * (1 - startup.fade(17.68, startup.backdropEnd))
         visible: status === AnimatedImage.Ready && opacity > 0
         cache: false
+
+        Timer {
+            interval: 250
+            repeat: true
+            running: bootParticles.playing && startup.elapsed >= 13.35
+            onTriggered: {
+                // AnimatedImage can lose time to image decoding. Correct gradually
+                // during the ribbon so the profile reveal stays on the same clock.
+                const frame = Math.floor((startup.elapsed - bootParticles.startTime) * 30)
+                const lag = frame - bootParticles.currentFrame
+                bootParticles.speed = Math.max(0.94, Math.min(1.28, 1 + 0.026 * lag))
+            }
+        }
     }
     Text {
         anchors.horizontalCenter: parent.horizontalCenter

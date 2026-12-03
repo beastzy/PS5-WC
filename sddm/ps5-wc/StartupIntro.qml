@@ -6,6 +6,8 @@ FocusScope {
     property bool completed: false
     property real elapsed: 0
     readonly property real duration: 14.9
+    readonly property real backdropEnd: 18.18
+    readonly property bool playingBackdrop: enabledAtLaunch && elapsed < backdropEnd
     readonly property bool showing: enabledAtLaunch && !completed
     readonly property real headingOpacity: showing ? fade(13.30, 13.95) : 1
     readonly property real profileOpacity: showing ? fade(13.83, 14.83) : 1
@@ -29,9 +31,11 @@ FocusScope {
 
     function finish(skipped) {
         if (!showing) return
-        animation.stop()
-        elapsed = duration
         completed = true
+        if (skipped) {
+            animation.stop()
+            elapsed = backdropEnd
+        }
         finished(skipped)
     }
 
@@ -68,13 +72,18 @@ FocusScope {
         onTapped: intro.finish(true)
     }
 
+    onElapsedChanged: {
+        // Continue the backdrop while the fully visible profiles accept input.
+        if (showing && elapsed >= duration)
+            finish(false)
+    }
+
     NumberAnimation {
         id: animation
         target: intro
         property: "elapsed"
         from: 0
-        to: intro.duration
-        duration: Math.round(intro.duration * 1000)
-        onFinished: intro.finish(false)
+        to: intro.backdropEnd
+        duration: Math.round(intro.backdropEnd * 1000)
     }
 }
