@@ -140,37 +140,6 @@ pub(super) fn load_art(path: &Path) -> Option<ImageSurface> {
     .ok()
 }
 
-pub(super) fn load_warm_gradient(path: &Path) -> Option<ImageSurface> {
-    let mut surface = load_art(path)?;
-    let width = surface.width() as usize;
-    let stride = surface.stride() as usize;
-    // Fade into a more neutral charcoal at the right edge while keeping the
-    // brightness and the shape of the original gradient.
-    let neutral_mix: Vec<_> = (0..width)
-        .map(|x| {
-            let normalized = (x as f32 + 0.5) / width as f32;
-            let fade = ((normalized - 0.52) / 0.43).clamp(0.0, 1.0);
-            0.78 * fade * fade * (3.0 - 2.0 * fade)
-        })
-        .collect();
-    {
-        let mut pixels = surface.data().ok()?;
-        for row in pixels.chunks_exact_mut(stride) {
-            for (pixel, mix) in row.chunks_exact_mut(4).zip(neutral_mix.iter().copied()) {
-                let [alpha, red, green, blue] = u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
-                if mix == 0.0 || blue <= red.max(green) {
-                    continue;
-                }
-                let gray = 0.2126 * f32::from(red) + 0.7152 * f32::from(green) + 0.0722 * f32::from(blue);
-                let blend = |channel: u8| f32::from(channel).mul_add(1.0 - mix, gray * mix).round() as u8;
-                let argb = u32::from_be_bytes([alpha, blend(red), blend(green), blend(blue)]);
-                pixel.copy_from_slice(&argb.to_ne_bytes());
-            }
-        }
-    }
-    Some(surface)
-}
-
 fn load_svg(path: &Path) -> Option<ImageSurface> {
     const SIZE: i32 = 181;
     let filename = CString::new(path.as_os_str().as_bytes()).ok()?;

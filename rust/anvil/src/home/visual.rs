@@ -9,12 +9,13 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 
 use super::{
     image,
-    native::{carousel_title, label, load_warm_gradient, Align},
+    native::{carousel_title, label, Align},
     rounded, Entry, HeaderItem, Home, Page, HOME_LIMIT, SCALES, SETTINGS,
 };
 
 pub(super) const DESIGN_WIDTH: f64 = 2880.0;
 pub(super) const DESIGN_HEIGHT: f64 = 1800.0;
+pub(super) const WARM_GRADIENT: &str = "ui/settings_startup_gradient.png";
 pub(super) const WELCOME_DURATION: f64 = 6.0;
 pub(super) const ENTRANCE_DURATION: f64 = 1.7;
 const WHITE: (f64, f64, f64) = (1.0, 1.0, 1.0);
@@ -556,12 +557,7 @@ impl Home {
     pub(super) fn paint_warm_gradient(&mut self, cr: &Context, layout: Layout) -> Result<(), cairo::Error> {
         cr.set_source_rgb(0.055, 0.055, 0.060);
         cr.paint()?;
-        let path = self.asset("ui/settings_startup_gradient.png");
-        let art = self
-            .art
-            .entry(path.clone())
-            .or_insert_with(|| load_warm_gradient(&path));
-        if let Some(art) = art {
+        if let Some(art) = self.art(&self.asset(WARM_GRADIENT)) {
             cr.save()?;
             cr.scale(
                 DESIGN_WIDTH / f64::from(art.width()),

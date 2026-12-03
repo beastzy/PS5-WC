@@ -1779,6 +1779,8 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     }
 
     let home = &mut state.home;
+    // Decode the shared wallpaper before presenting its first screen.
+    let _ = home.art(&home.asset(visual::WARM_GRADIENT));
     let mut files = [
         "icons/ps-background.png",
         "icons/search.png",
