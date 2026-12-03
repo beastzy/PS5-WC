@@ -35,15 +35,15 @@ FocusScope {
         finished(skipped)
     }
 
-    Text {
+    Image {
         anchors.centerIn: parent
-        text: "PS5-WC"
-        color: "white"
+        source: "boot-playstation.svg"
+        width: Math.min(intro.width, intro.height * 16 / 9) * 0.11
+        height: width * 155 / 200
+        sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
+        fillMode: Image.PreserveAspectFit
         opacity: 1 - intro.fade(6.22, 6.42)
         visible: opacity > 0
-        font.pixelSize: Math.round(intro.height * 0.073)
-        font.weight: Font.DemiBold
-        font.letterSpacing: intro.height * 0.003
     }
 
     Text {
