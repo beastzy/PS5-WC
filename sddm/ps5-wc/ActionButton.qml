@@ -17,5 +17,10 @@ Button {
     background: Rectangle {
         color: button.activeFocus ? "#eff0f2" : (button.hovered ? "#57585e" : "#34363c")
         radius: height / 2
+        FocusSheen {
+            anchors.fill: parent
+            radius: parent.radius
+            highlighted: button.activeFocus && button.visible && button.enabled
+        }
     }
 }

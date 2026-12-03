@@ -2,6 +2,7 @@
 mod audio;
 mod control;
 mod favorites;
+mod focus_sheen;
 mod hubs;
 mod steam_achievements;
 mod intro;
@@ -919,6 +920,7 @@ impl Home {
             || (!self.reduced_motion && self.status.capture_at(now).is_some_and(|(_, alpha)| alpha < 1.0))
             || (self.overlay == Overlay::Hubs && self.hub_progress(now) < 1.0)
             || (self.control_open() && self.control_progress(now) < 1.0)
+            || self.focus_sheen_phase(now).is_some()
             || (self.visible
                 && (!self.intro.done
                     || self.intro.login_shade(now) > 0.
@@ -1574,6 +1576,7 @@ impl Home {
         cr.set_source_rgba(0.12, 0.13, 0.18, 0.94);
         cr.fill()?;
         if selected {
+            focus_sheen::mark(cr, visual::Rect(x, y, width, width), 17.);
             rounded(cr, x - 3.0, y - 3.0, width + 6.0, width + 6.0, 19.0);
             cr.set_line_width(1.5);
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.8);
@@ -1681,6 +1684,7 @@ impl Home {
         for (index, label) in items.into_iter().enumerate() {
             let y = 346.0 + index as f64 * 58.0;
             if index == self.more {
+                focus_sheen::mark(cr, visual::Rect(414., y, 452., 55.), 24.);
                 pill(cr, 414.0, y, 452.0, 55.0, (0.20, 0.25, 0.35, 1.0))?;
             }
             text(cr, label, 430.0, y + 35.0, 20.0, 1.0, false)?;

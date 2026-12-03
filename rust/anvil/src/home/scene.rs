@@ -1,7 +1,7 @@
 //! Persistent renderer textures for the regions of Home that change independently.
 mod settings;
 
-use std::{collections::{HashMap, VecDeque}, time::Instant};
+use std::{cell::Cell, collections::{HashMap, VecDeque}, time::Instant};
 
 use cairo::{Context, Format, ImageSurface, Operator};
 use smithay::{
@@ -23,6 +23,7 @@ use smithay::{
 use crate::render::CustomRenderElements;
 
 use super::{
+    focus_sheen,
     library::Grid,
     visual::{self, Layout, Rect, DESIGN_WIDTH, SELECTED},
     Home, Overlay, Page,
@@ -54,6 +55,7 @@ pub(super) struct Scene {
     welcome_particles: Vec<Option<Layer>>,
     header: Option<Layer>,
     carousel_focus: Option<Layer>,
+    focus_sheen: Option<Layer>,
     carousel_title: Option<Layer>,
     carousel_tiles: [Vec<Option<Layer>>; 2],
     details_cache: VecDeque<(DetailKey, Option<Layer>)>,
@@ -102,6 +104,7 @@ struct Layer {
     opaque: bool,
     revision: Option<Revision>,
     buffer: MemoryRenderBuffer,
+    focus: Option<focus_sheen::Area>,
 }
 
 impl Layer {
@@ -118,6 +121,7 @@ impl Layer {
             opaque,
             revision: None,
             buffer,
+            focus: None,
         }
     }
 
@@ -131,6 +135,7 @@ impl Layer {
         }
         let (width, height) = self.raster;
         let stride = Format::ARgb32.stride_for_width(width as u32)?;
+        let mut focus = None;
         self.buffer.render().draw(|pixels| {
             debug_assert_eq!(pixels.len(), stride as usize * height as usize);
             // Cairo and its context are dropped before the draw closure releases
@@ -150,11 +155,12 @@ impl Layer {
                 cr.paint()?;
                 cr.set_operator(Operator::Over);
             }
-            paint(&cr)?;
+            focus = focus_sheen::paint_with_focus(&cr, paint)?;
             surface.flush();
             Ok::<_, cairo::Error>(vec![Rectangle::from_size(self.raster.into())])
         })?;
         self.revision = Some(rev);
+        self.focus = focus;
         Ok(())
     }
 }
@@ -175,13 +181,29 @@ fn raster_size(region: Region, divisor: f64) -> (i32, i32) {
 }
 
 #[derive(Clone, Copy)]
-struct Output {
+struct PlacedFocus {
+    area: focus_sheen::Area,
+    index: usize,
+    opacity: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Output<'a> {
     width: i32,
     height: i32,
     scale: f64,
+    focus: Option<&'a Cell<Option<PlacedFocus>>>,
 }
 
-impl Output {
+impl Output<'_> {
+    fn mark_focus(self, focus: PlacedFocus) {
+        if let Some(target) = self.focus {
+            if target.get().is_none() {
+                target.set(Some(focus));
+            }
+        }
+    }
+
     // Keep every source pixel visible in the center crop. The renderer scales
     // this texture to the output during the fade, without first upscaling it
     // on the CPU and transferring those extra pixels.
@@ -301,7 +323,16 @@ impl Output {
             Kind::Unspecified,
         );
         match element {
-            Ok(element) => elements.push(CustomRenderElements::Home(element)),
+            Ok(element) => {
+                if let Some(area) = layer.focus.filter(|_| source.is_none() && self.focus.is_some()) {
+                    let units = DESIGN_WIDTH / f64::from(self.width);
+                    let area = area.map((at.0 * units, at.1 * units), (
+                        extent.0 * units / f64::from(w), extent.1 * units / f64::from(h),
+                    ));
+                    self.mark_focus(PlacedFocus { area, index: elements.len(), opacity: alpha });
+                }
+                elements.push(CustomRenderElements::Home(element));
+            }
             Err(error) => tracing::warn!(?error, "Could not upload Home texture"),
         }
     }
@@ -351,14 +382,51 @@ impl Scene {
         R: Renderer + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
+        let phase = home.focus_sheen_phase(now);
+        let focus = Cell::new(None);
         let output = Output {
             width: size.0,
             height: size.1,
             scale,
+            focus: phase.map(|_| &focus),
         };
         let layout = Layout {
             height: DESIGN_WIDTH * f64::from(size.1) / f64::from(size.0),
         };
+        let mut elements = self.render_scene(home, renderer, output, layout, now, time, minute);
+        if let (Some(phase), Some(focus)) = (phase, focus.get()) {
+            let Rect(x, y, w, h) = focus.area.bounds;
+            let Rect(left, top, width, height) = focus.area.clip;
+            let bounds = output.region(x.max(left), y.max(top), (x + w).min(left + width), (y + h).min(top + height));
+            let mut sheen = Vec::with_capacity(1);
+            output.add(
+                &mut sheen, renderer, &mut self.focus_sheen, bounds, 1, false,
+                Revision { frame: Some(now), ..Revision::fixed(home.version, 0) },
+                1., 0., |cr| focus_sheen::paint(cr, focus.area, phase, focus.opacity),
+            );
+            if let Some(sheen) = sheen.pop() {
+                elements.insert(focus.index.min(elements.len()), sheen);
+            }
+        }
+        elements
+    }
+
+    fn render_scene<R>(
+        &mut self,
+        home: &mut Home,
+        renderer: &mut R,
+        output: Output<'_>,
+        layout: Layout,
+        now: Instant,
+        time: &str,
+        minute: u64,
+    ) -> Vec<CustomRenderElements<R>>
+    where
+        R: Renderer + ImportAll + ImportMem,
+        R::TextureId: Clone + Send + 'static,
+    {
+        let size = (output.width, output.height);
+        let scale = output.scale;
         let whole = output.band(0.0, layout.height);
         let mut elements = Vec::with_capacity(5);
         let shade = home.intro.login_shade(now);
@@ -478,6 +546,8 @@ impl Scene {
                 return elements;
             }
         }
+
+        let output = if control_open { Output { focus: None, ..output } } else { output };
 
         if let Some(elapsed) = intro
             .filter(|_| !control_open)
@@ -664,7 +734,7 @@ impl Scene {
         }
         if let Some(previous) = &self.outgoing_tile {
             for (layer, region) in previous.details.iter().flatten() {
-                output.add_element(
+                Output { focus: None, ..output }.add_element(
                     &mut elements, renderer, layer,
                     (f64::from(region.x), f64::from(region.y) + offset * f64::from(output.width) / DESIGN_WIDTH),
                     (f64::from(region.width), f64::from(region.height)),
@@ -732,7 +802,7 @@ impl Scene {
         home: &mut Home,
         renderer: &mut R,
         elements: &mut Vec<CustomRenderElements<R>>,
-        output: Output,
+        output: Output<'_>,
         layout: Layout,
         whole: Region,
         elapsed: f64,
@@ -877,7 +947,7 @@ impl Scene {
         home: &mut Home,
         renderer: &mut R,
         elements: &mut Vec<CustomRenderElements<R>>,
-        output: Output,
+        output: Output<'_>,
         layout: Layout,
         whole: Region,
         now: Instant,
@@ -942,6 +1012,14 @@ impl Scene {
                 elements, renderer, layer, ((x * factor).round(), (y * factor).round()),
                 (f64::from(side), f64::from(side)), alpha, false, None,
             );
+            if let Some(target) = output.focus {
+                if let Some(mut focus) = target.get().filter(|focus| focus.index == last) {
+                    let Rect(x, y, w, h) = focus.area.clip;
+                    let top = y.max(grid.top);
+                    focus.area.clip = Rect(x, top, w, (y + h - top).max(0.));
+                    target.set((focus.area.clip.3 > 0.).then_some(focus));
+                }
+            }
             if elements.len() > last {
                 if let Some(CustomRenderElements::Home(tile)) = elements.pop() {
                     if let Some(tile) = CropRenderElement::from_element(Wrap::from(tile), output.scale, viewport) {
@@ -963,7 +1041,7 @@ impl Scene {
         home: &mut Home,
         renderer: &mut R,
         elements: &mut Vec<CustomRenderElements<R>>,
-        output: Output,
+        output: Output<'_>,
         layout: Layout,
         now: Instant,
         entrance: Option<f64>,
@@ -987,6 +1065,17 @@ impl Scene {
         let layer_start = elements.len();
         let mut focus_tiles = Vec::new();
         for (index, rect @ Rect(x, y, size, _), grow) in layout.tiles(pose, count, entrance) {
+            if ring_visible && index == home.selected() {
+                output.mark_focus(PlacedFocus {
+                    area: focus_sheen::Area {
+                        bounds: rect,
+                        radius: 34.,
+                        clip: Rect(0., 0., DESIGN_WIDTH, layout.height),
+                    },
+                    index: layer_start,
+                    opacity: grow,
+                });
+            }
             let entry = home.carousel_entry(index).cloned();
             if home.page == Page::Games && index == home.selected() {
                 if let Some(game) = entry.as_ref().filter(|entry| !entry.id.is_empty()) {
@@ -1146,4 +1235,44 @@ mod tests {
         assert!(with_cards.len() > carousel.len());
         assert_eq!(with_cards.last().unwrap().id(), wallpaper_only[0].id());
     }
+
+    #[test]
+    fn focus_sheen_repeats_only_over_the_active_layer() {
+        let first = Instant::now();
+        let mut home = Home::new();
+        home.intro.done = true;
+        home.orbit_started = first;
+        home.reduced_motion = false;
+        home.high_contrast = false;
+        let mut scene = Scene::default();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let mut render = |home: &mut Home, millis| {
+            scene.render(
+                home, &mut renderer, (1280, 800), 1.0,
+                first + Duration::from_millis(millis), "18:48", 0,
+            )
+        };
+
+        // Check both the carousel (where the artwork and its focus ring are
+        // layered separately) and a Settings row (where the focus is cached).
+        for page in [Page::Games, Page::Apps, Page::Settings] {
+            home.page = page;
+            home.changed();
+            let resting = render(&mut home, 2000);
+            let sweep = render(&mut home, 3350);
+            let repeat = render(&mut home, 7350);
+            assert_eq!(sweep.len(), resting.len() + 1, "page {page:?}");
+            assert_eq!(repeat.len(), sweep.len());
+            let sheen = sweep.iter().find(|element| {
+                !resting.iter().any(|base| base.id() == element.id())
+            }).unwrap();
+            assert!(repeat.iter().any(|element| element.id() == sheen.id()));
+            assert!(sweep.iter().any(|element| element.id() == resting.last().unwrap().id()));
+        }
+
+        home.reduced_motion = true;
+        let reduced = render(&mut home, 11350);
+        assert_eq!(reduced.len(), render(&mut home, 12000).len());
+    }
+
 }

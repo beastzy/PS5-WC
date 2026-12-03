@@ -242,7 +242,11 @@ impl Password {
             Align::Center,
         );
 
-        rounded(cr, center - 400., mid - layout.y(203.), 800., layout.y(72.), 17.);
+        let field = Rect(center - 400., mid - layout.y(203.), 800., layout.y(72.));
+        if !self.keyboard_focus {
+            super::super::focus_sheen::mark(cr, field, 17.);
+        }
+        rounded(cr, field.0, field.1, field.2, field.3, 17.);
         cr.set_source_rgba(1., 1., 1., if self.keyboard_focus { 0.51 } else { 0.92 });
         cr.stroke()?;
         let count = self.secret.0.iter().filter(|b| *b & 0xc0 != 0x80).count();
@@ -275,6 +279,9 @@ impl Password {
                     &keys[row][col..col + 1]
                 };
                 let selected = self.keyboard_focus && self.row == row && self.column == col;
+                if selected {
+                    super::super::focus_sheen::mark(cr, Rect(x, y, w, h), 10.);
+                }
                 rounded(cr, x, y, w, h, 10.);
                 cr.set_line_width(if selected { 4. } else { 1.5 });
                 cr.set_source_rgba(1., 1., 1., if selected { 1. } else { 0.55 });

@@ -143,6 +143,9 @@ impl Home {
             for (column, key) in keys.iter().enumerate() {
                 let Rect(x, y, w, h) = key_rect(row, column);
                 let focused = row == cursor.row && column == cursor.column;
+                if focused {
+                    super::focus_sheen::mark(cr, Rect(x, y, w, h), 8.);
+                }
                 let background = if focused {
                     (0.93, 0.95, 1.0, 1.0)
                 } else {

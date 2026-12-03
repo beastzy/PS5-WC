@@ -190,7 +190,7 @@ pub(super) fn carousel_easing(progress: f64) -> f64 {
     1.0 - remaining.powi(3)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Rect(pub f64, pub f64, pub f64, pub f64);
 
 impl Rect {
@@ -460,6 +460,13 @@ impl Home {
         );
         let action_focused = self.action_focus == 1;
         let more_focused = self.action_focus == 2;
+        if self.overlay == super::Overlay::None {
+            if action_focused {
+                super::focus_sheen::mark(cr, action, action.3 / 2.);
+            } else if more_focused {
+                super::focus_sheen::mark(cr, more, more.3 / 2.);
+            }
+        }
         let muted = (0.24, 0.24, 0.26, 0.4);
         action.fill(
             cr,
@@ -590,7 +597,9 @@ impl Home {
             let baseline = if active { 131.0 } else { 128.0 };
             if self.header_focus == Some(header) {
                 let Rect(left, y, width, height) = layout.header_hit(header, self.header_page());
-                self.focus_ring(cr, Rect(left + 13.0, y + 9.0, width - 26.0, height - 18.0), 24.0, 3.0, 1.0)?;
+                let bounds = Rect(left + 13.0, y + 9.0, width - 26.0, height - 18.0);
+                super::focus_sheen::mark(cr, bounds, 24.);
+                self.focus_ring(cr, bounds, 24.0, 3.0, 1.0)?;
             }
             label(
                 cr,
@@ -626,6 +635,7 @@ impl Home {
                     diameter,
                     diameter,
                 );
+                super::focus_sheen::mark(cr, focus, diameter / 2.);
                 focus.fill(cr, diameter / 2.0, (0.91, 0.93, 0.97, 0.98))?;
                 orbit(cr, focus, diameter / 2.0, 3.0)?;
                 cr.push_group();
@@ -639,9 +649,11 @@ impl Home {
             }
         }
         if self.header_focus == Some(HeaderItem::Profile) {
+            let bounds = Rect(2413.0, layout.y(62.0 + shift), 90.0, 90.0);
+            super::focus_sheen::mark(cr, bounds, 20.);
             orbit(
                 cr,
-                Rect(2413.0, layout.y(62.0 + shift), 90.0, 90.0),
+                bounds,
                 20.0,
                 3.0,
             )?;
@@ -857,6 +869,7 @@ impl Home {
 }
 
 pub(super) fn settings_highlight(cr: &Context, rect: Rect, contrast: bool) -> Result<(), cairo::Error> {
+    super::focus_sheen::mark(cr, rect, 28.);
     cr.set_source_rgb(0.20, 0.25, 0.35);
     cr.rectangle(rect.0, rect.1, rect.2, rect.3);
     cr.fill()?;

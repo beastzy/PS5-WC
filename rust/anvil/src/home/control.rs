@@ -298,6 +298,9 @@ impl Home {
             let (x, y) = layout.control_center(index);
             let selected = index == self.control && !self.music_card_focused();
             if selected {
+                if self.control_power.is_none() {
+                    super::focus_sheen::mark(cr, Rect(x - radius, y - radius, 2. * radius, 2. * radius), radius);
+                }
                 cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
                 cr.set_source_rgba(0.91, 0.93, 0.97, 0.98);
                 cr.fill()?;
@@ -347,6 +350,7 @@ impl Home {
             for (index, title) in POWER_ACTIONS.into_iter().enumerate() {
                 let Rect(x, y, w, h) = layout.power_item(index);
                 if index == selected {
+                    super::focus_sheen::mark(cr, Rect(x, y, w, h), 0.);
                     cr.set_source_rgb(0.27, 0.39, 0.62);
                     cr.rectangle(x, y, w, h);
                     cr.fill()?;
@@ -645,6 +649,7 @@ impl Home {
                 let Rect(x, y, w, h) = Self::music_card(layout);
                 self.paint_card(cr, x, y, w, h)?;
                 if self.music_card_focused() {
+                    super::focus_sheen::mark(cr, Rect(x, y, w, h), 30.);
                     self.focus_ring(cr, Rect(x + 4.0, y + 4.0, w - 8.0, h - 8.0), 29.0, 4.0, 1.0)?;
                 }
                 label(
@@ -853,6 +858,7 @@ impl Home {
                 Panel::Controller => unreachable!("controller panel has no selections"),
             };
             if focused && panel != Panel::Switcher {
+                super::focus_sheen::mark(cr, Rect(x, y + 3., w, h - 6.), ((h - 6.) / 2.).min(24.));
                 super::pill(cr, x, y + 3.0, w, h - 6.0, (0.91, 0.93, 0.98, 1.0))?;
             }
             let color = if focused && panel != Panel::Switcher {
@@ -880,6 +886,7 @@ impl Home {
                 ] {
                     let active = focused && close == self.control_close_window;
                     if active {
+                        super::focus_sheen::mark(cr, Rect(left, y + 6., 160., h - 12.), ((h - 12.) / 2.).min(24.));
                         super::pill(cr, left, y + 6.0, 160.0, h - 12.0, (0.91, 0.93, 0.98, 1.0))?;
                     }
                     label(

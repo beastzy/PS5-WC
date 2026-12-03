@@ -174,6 +174,11 @@ FocusScope {
                             color: "transparent"
                             border.width: key.selected ? Math.max(2, 2.75 * keyboard.unit) : 1
                             border.color: key.selected || key.hovered ? "#ffffff" : "#90ffffff"
+                            FocusSheen {
+                                anchors.fill: parent
+                                radius: parent.radius
+                                highlighted: key.selected && key.visible && key.enabled
+                            }
                         }
                     }
                 }

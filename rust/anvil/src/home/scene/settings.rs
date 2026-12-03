@@ -34,7 +34,7 @@ impl Scene {
         home: &mut Home,
         renderer: &mut R,
         elements: &mut Vec<CustomRenderElements<R>>,
-        output: Output,
+        output: Output<'_>,
         layout: Layout,
         now: Instant,
         time: &str,

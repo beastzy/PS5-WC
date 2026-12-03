@@ -423,6 +423,7 @@ impl Home {
         for (index, (Rect(x, y, w, h), caption)) in buttons(layout, dialog).into_iter().enumerate() {
             rounded(cr, x, y, w, h, h / 2.);
             let (fill, ink) = if index == selection {
+                super::focus_sheen::mark(cr, Rect(x, y, w, h), h / 2.);
                 ((0.94, 0.95, 0.98), (0.1, 0.12, 0.17))
             } else {
                 ((0.21, 0.23, 0.29), (1., 1., 1.))

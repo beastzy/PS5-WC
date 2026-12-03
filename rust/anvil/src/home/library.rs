@@ -419,6 +419,7 @@ impl Home {
             }
             cr.restore()?;
             if focused {
+                super::focus_sheen::mark(cr, Rect(x, y, tile, tile), 42. * scale);
                 self.focus_ring(
                     cr,
                     Rect(
@@ -479,6 +480,7 @@ impl Home {
                 )?;
             }
             if focused {
+                super::focus_sheen::mark(cr, Rect(left, top, side, side), radius);
                 let inset = (1.5 * scale).max(1.0);
                 self.focus_ring(
                     cr,

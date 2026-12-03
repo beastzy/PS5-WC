@@ -1226,6 +1226,9 @@ fn paint_pill(
     icon: Option<WelcomeCard>,
 ) -> Result<(), cairo::Error> {
     let Rect(x, y, w, h) = rect;
+    if active {
+        super::focus_sheen::mark(cr, rect, 14.);
+    }
     let foreground = if active { (0.07, 0.10, 0.15) } else { WHITE };
     let color = if active {
         (0.93, 0.95, 1.0, 1.0)
@@ -1838,6 +1841,7 @@ impl Home {
             }
             cr.restore()?;
             if self.hubs.welcome_focus == Some(index) {
+                super::focus_sheen::mark(cr, Rect(x, y, w, h), 25.);
                 self.focus_ring(
                     cr,
                     Rect(x - 5.0, y - 5.0, w + 10.0, h + 10.0),

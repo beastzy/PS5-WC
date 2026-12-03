@@ -57,6 +57,11 @@ Item {
                 c.drawImage(url, 0, 0, width, height)
             }
         }
+        FocusSheen {
+            anchors.fill: parent
+            radius: face.radius
+            highlighted: card.chosen && card.visible && card.enabled
+        }
         Rectangle {
             anchors.fill: parent
             anchors.margins: -6 * card.unit

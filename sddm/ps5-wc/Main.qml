@@ -3,6 +3,14 @@ import QtQuick.Controls.Basic
 
 Rectangle {
     id: root
+
+    component SheenMenuItem: MenuItem {
+        id: menuAction
+        FocusSheen {
+            anchors.fill: parent
+            highlighted: menuAction.highlighted && menuAction.visible && menuAction.enabled
+        }
+    }
     width: 1280
     height: 720
     color: "#101115"
@@ -446,6 +454,11 @@ Rectangle {
                     color: "transparent"
                     border.width: Math.max(1, root.u * (root.entryField === manual ? 2 : 1))
                     border.color: root.entryField === manual ? "#ffffff" : "#baffffff"
+                    FocusSheen {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        highlighted: manual.activeFocus && manual.visible && manual.enabled
+                    }
                 }
                 onActiveFocusChanged: {
                     if (activeFocus) {
@@ -475,6 +488,11 @@ Rectangle {
                     color: "transparent"
                     border.width: Math.max(1, root.u * (root.entryField === password ? 2 : 1))
                     border.color: root.entryField === password ? "#ffffff" : "#baffffff"
+                    FocusSheen {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        highlighted: password.activeFocus && password.visible && password.enabled
+                    }
                 }
                 onActiveFocusChanged: {
                     if (activeFocus) {
@@ -553,6 +571,24 @@ Rectangle {
                 color: sessions.activeFocus ? "#47494f" : "#24252b"
                 radius: height / 2
                 border.color: sessions.activeFocus ? "#f3f3f3" : "#36373d"
+                FocusSheen {
+                    anchors.fill: parent
+                    radius: parent.radius
+                    highlighted: sessions.activeFocus && !sessions.popup.opened && sessions.enabled
+                }
+            }
+            delegate: ItemDelegate {
+                id: sessionChoice
+                required property int index
+                required property string name
+                width: sessions.width
+                text: name
+                palette: sessions.palette
+                highlighted: sessions.highlightedIndex === index
+                FocusSheen {
+                    anchors.fill: parent
+                    highlighted: sessionChoice.highlighted && sessions.popup.opened
+                }
             }
             popup.background: PopupSurface { radius: 12 * root.u }
             palette.button: "#33343a"
@@ -687,8 +723,8 @@ Rectangle {
                 }
                 palette.text: "#f3f3f3"
                 palette.buttonText: "#f3f3f3"
-                MenuItem { text: qsTr("Restart"); enabled: sddm.canReboot; onTriggered: sddm.reboot() }
-                MenuItem { text: qsTr("Power Off"); enabled: sddm.canPowerOff; onTriggered: sddm.powerOff() }
+                SheenMenuItem { text: qsTr("Restart"); enabled: sddm.canReboot; onTriggered: sddm.reboot() }
+                SheenMenuItem { text: qsTr("Power Off"); enabled: sddm.canPowerOff; onTriggered: sddm.powerOff() }
             }
         }
     }
