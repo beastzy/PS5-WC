@@ -275,6 +275,8 @@ Rectangle {
         artwork: Qt.resolvedUrl("intro-background.png")
         warmOpacity: !root.profilesReady ? 0 : startup.warmOpacity
         blueOpacity: startup.blueOpacity
+        settledOpacity: !root.profilesReady ? 0
+                        : startup.playingBackdrop ? startup.fade(13.35, 17.68) : 1
         elapsed: startup.playingBackdrop ? startup.elapsed : startup.backdropEnd
         idleMotion: root.profilesReady && !startup.playingBackdrop && !root.loginComplete
                     && root.Window.window !== null && root.Window.window.active

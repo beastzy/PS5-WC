@@ -6,6 +6,7 @@ Rectangle {
     property url artwork
     property real warmOpacity: 1
     property real blueOpacity: 0
+    property real settledOpacity: 1
     property real elapsed: 18.18
     property bool idleMotion: false
     property real idlePhase: 0
@@ -66,9 +67,27 @@ Rectangle {
         }
     }
 
+    Image {
+        id: settled
+        anchors.fill: parent
+        // Use the final frame of boot-particles.webp as the idle background.
+        source: "boot-particles-final.png"
+        fillMode: Image.Stretch
+        opacity: status === Image.Ready ? sky.settledOpacity : 0
+        visible: opacity > 0
+
+        Image {
+            anchors.fill: parent
+            source: "boot-particles-glow.png"
+            fillMode: Image.Stretch
+            opacity: sky.idleMotion ? 0.26 * (1 - Math.cos(sky.idlePhase)) / 2 : 0
+            visible: opacity > 0
+        }
+    }
+
     Item {
         anchors.fill: parent
-        opacity: sky.dustOpacity
+        opacity: sky.dustOpacity * (1 - settled.opacity)
         visible: opacity > 0
 
         Repeater {
