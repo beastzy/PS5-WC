@@ -13,8 +13,8 @@ Canvas {
     SequentialAnimation {
         running: sheen.highlighted
         loops: Animation.Infinite
-        PauseAnimation { duration: 3000 }
-        NumberAnimation { target: sheen; property: "phase"; from: 0; to: 1; duration: 1000 }
+        PauseAnimation { duration: 4500 }
+        NumberAnimation { target: sheen; property: "phase"; from: 0; to: 1; duration: 1500 }
     }
 
     onPaint: {

@@ -1259,8 +1259,8 @@ mod tests {
             home.page = page;
             home.changed();
             let resting = render(&mut home, 2000);
-            let sweep = render(&mut home, 3350);
-            let repeat = render(&mut home, 7350);
+            let sweep = render(&mut home, 5050);
+            let repeat = render(&mut home, 11050);
             assert_eq!(sweep.len(), resting.len() + 1, "page {page:?}");
             assert_eq!(repeat.len(), sweep.len());
             let sheen = sweep.iter().find(|element| {
@@ -1271,8 +1271,8 @@ mod tests {
         }
 
         home.reduced_motion = true;
-        let reduced = render(&mut home, 11350);
-        assert_eq!(reduced.len(), render(&mut home, 12000).len());
+        let reduced = render(&mut home, 17050);
+        assert_eq!(reduced.len(), render(&mut home, 18000).len());
     }
 
 }

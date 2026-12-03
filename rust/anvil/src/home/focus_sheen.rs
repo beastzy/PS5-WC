@@ -4,8 +4,8 @@ use cairo::{Context, LinearGradient, UserDataKey};
 
 use super::{rounded, visual::Rect, Home};
 
-const PERIOD: f64 = 4.0;
-const SWEEP: f64 = 1.0;
+const PERIOD: f64 = 6.0;
+const SWEEP: f64 = 1.5;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Area {
