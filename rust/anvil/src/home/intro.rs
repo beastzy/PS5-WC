@@ -8,9 +8,9 @@ const LOGIN_FADE_SECONDS: f64 = 0.36;
 const INFO_DELAY: f64 = 0.5;
 const INFO_DURATION: f64 = 1.5;
 const ENTRANCE_START: f64 = WELCOME_DURATION + REVEAL_PAUSE;
-const GREETER_ENTRANCE_START: f64 = 0.16;
+const GREETER_ENTRANCE_START: f64 = LOGIN_FADE_SECONDS + 0.07;
 const GREETER_CAROUSEL_DURATION: f64 = 0.74;
-const GREETER_NOTICES_START: f64 = 1.05;
+const GREETER_NOTICES_START: f64 = GREETER_ENTRANCE_START + GREETER_CAROUSEL_DURATION + 0.05;
 const GREETER_END: f64 = 1.92;
 const HEADER_START: f64 = ENTRANCE_START + ENTRANCE_DURATION;
 const NOTICES_START: f64 = HEADER_START + HEADER_DURATION;
@@ -35,7 +35,6 @@ pub(super) struct Phase {
     pub(super) entrance: Option<f64>,
     pub(super) header: f64,
     pub(super) info: f64,
-    pub(super) backdrop: f64,
 }
 
 impl Intro {
@@ -129,7 +128,6 @@ impl Intro {
                 entrance: (carousel_progress < 1.0).then_some(carousel_progress * ENTRANCE_DURATION),
                 header: fade(GREETER_ENTRANCE_START, 0.54),
                 info: fade(1.28, GREETER_END - 1.28),
-                backdrop: fade(0.75, 0.56),
             });
         }
         Some(Phase {
@@ -137,7 +135,6 @@ impl Intro {
             entrance: (elapsed < HEADER_START).then_some((elapsed - ENTRANCE_START).max(0.0)),
             header: fade(HEADER_START, HEADER_DURATION),
             info: fade(NOTICES_START + INFO_DELAY, INFO_DURATION),
-            backdrop: 1.0,
         })
     }
 }
@@ -145,32 +142,6 @@ impl Intro {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn greeter_entry_reveals_the_carousel_before_the_wallpaper_and_details() {
-        let first = Instant::now();
-        let intro = Intro { started: Some(first), greeter_entrance: true, ..Default::default() };
-        let phase_at = |millis| intro.phase(first + Duration::from_millis(millis)).unwrap();
-
-        let first_frame = phase_at(0);
-        assert_eq!(first_frame.welcome, None);
-        assert_eq!(first_frame.entrance, Some(0.0));
-        assert_eq!(first_frame.header, 0.0);
-
-        let carousel = phase_at(600);
-        assert!(carousel.entrance.unwrap() > 0.0);
-        assert!(carousel.header > 0.0);
-        assert_eq!(carousel.backdrop, 0.0);
-
-        let wallpaper = phase_at(1000);
-        assert_eq!(wallpaper.entrance, None);
-        assert!((0.0..1.0).contains(&wallpaper.backdrop));
-        assert_eq!(wallpaper.info, 0.0);
-
-        let settled = phase_at(1920);
-        assert_eq!(settled.backdrop, 1.0);
-        assert_eq!(settled.info, 1.0);
-    }
 
     #[test]
     fn login_fade_starts_on_the_first_presentation_target() {

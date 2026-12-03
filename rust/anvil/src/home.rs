@@ -1788,7 +1788,12 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     .collect::<Vec<_>>();
     files.push(home.profile.clone());
     if let Some(wallpaper) = home.welcome_wallpaper_path() {
-        files.push(wallpaper);
+        if home.intro.greeter_entrance {
+            // The first frame after sign-in already needs this texture.
+            let _ = home.art(&wallpaper);
+        } else {
+            files.push(wallpaper);
+        }
     }
     files.extend(CONTROL.into_iter().map(|item| home.asset(item.icon())));
     for entry in home

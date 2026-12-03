@@ -575,7 +575,6 @@ impl Scene {
         self.welcome_particles.clear();
         let header = intro.map_or(1.0, |phase| phase.header);
         let info = intro.map_or(1.0, |phase| phase.info);
-        let backdrop_alpha = intro.map_or(1.0, |phase| phase.backdrop);
         let entrance = intro.and_then(|phase| phase.entrance);
         let moving = entrance.is_some()
             || home
@@ -701,7 +700,7 @@ impl Scene {
             output.add(
                 &mut elements, renderer, &mut self.welcome_backdrop, whole, divisor, true,
                 Revision::fixed(home.welcome_theme(), u64::from(wallpaper.is_some())),
-                backdrop_alpha, 0.0,
+                1.0, 0.0,
                 |cr| home.paint_welcome_backdrop(cr, layout, wallpaper.as_ref()),
             );
             self.welcome_backdrop.as_ref()
@@ -719,19 +718,12 @@ impl Scene {
             output.add(
                 &mut elements, renderer, slot, whole, divisor, true,
                 Revision::fixed(1, u64::from(background.is_some())),
-                backdrop_alpha, 0.0,
+                1.0, 0.0,
                 |cr| home.paint_background_art(cr, layout, background.as_ref(), hero),
             );
             slot.as_ref()
         };
         self.current_tile = backdrop.cloned().map(|backdrop| PresentedTile { selection, backdrop, details });
-        if backdrop_alpha < 1.0 {
-            output.add(
-                &mut elements, renderer, &mut self.hub_background, whole,
-                output.backdrop_divisor(None), true, Revision::fixed(0, 0), 1.0, 0.0,
-                |cr| home.paint_warm_gradient(cr, layout),
-            );
-        }
         elements
     }
 
@@ -1112,5 +1104,46 @@ impl Scene {
             },
         );
         elements[layer_start..].rotate_left(focus_start - layer_start);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::backend::renderer::{element::Element, pixman::PixmanRenderer};
+    use std::time::Duration;
+
+    #[test]
+    fn greeter_entry_shows_the_welcome_wallpaper_before_the_controls() {
+        let first = Instant::now();
+        let mut home = Home::new();
+        home.intro.started = Some(first);
+        home.intro.done = false;
+        home.intro.greeter_entrance = true;
+        home.intro.login_fade = true;
+        let mut scene = Scene::default();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let mut at = |millis| {
+            scene.render(
+                &mut home, &mut renderer, (1280, 800), 1.0,
+                first + Duration::from_millis(millis), "18:48", 0,
+            )
+        };
+
+        let starting = at(0);
+        assert_eq!(starting.len(), 2);
+        assert!(matches!(starting[0], CustomRenderElements::LoginShade(_)));
+
+        let wallpaper_only = at(390);
+        assert_eq!(wallpaper_only.len(), 1);
+        assert_eq!(starting[1].id(), wallpaper_only[0].id());
+
+        let carousel = at(700);
+        assert!(carousel.len() > 1);
+        assert_eq!(carousel.last().unwrap().id(), wallpaper_only[0].id());
+        let with_cards = at(1920);
+        assert!(with_cards.len() > carousel.len());
+        assert_eq!(with_cards.last().unwrap().id(), wallpaper_only[0].id());
     }
 }
