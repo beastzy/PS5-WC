@@ -538,7 +538,7 @@ impl Scene {
         if home.visible && home.page == Page::Settings
             && matches!(home.overlay, Overlay::None | Overlay::Control) && home.notice.is_none()
         {
-            self.render_settings(home, renderer, &mut elements, output, layout, time, minute);
+            self.render_settings(home, renderer, &mut elements, output, layout, now, time, minute);
             output.add(
                 &mut elements, renderer, &mut self.hub_background, whole, 1, true,
                 Revision::fixed(0, 0), 1., 0.,

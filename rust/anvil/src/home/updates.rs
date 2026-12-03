@@ -3,7 +3,7 @@ mod installer;
 mod password;
 use std::{process::Command, thread, time::Duration};
 
-use cairo::Context;
+use cairo::{Context, LinearGradient};
 
 use super::{
     channel,
@@ -199,9 +199,41 @@ fn buttons(layout: Layout, dialog: &Screen) -> Vec<(Rect, &'static str)> {
     }
 }
 
+pub(super) fn progress_bar(layout: Layout) -> Rect {
+    let width = 860.;
+    Rect((DESIGN_WIDTH - width) / 2., layout.height / 2. + layout.y(78.) - 2., width, 4.)
+}
+
+pub(super) fn paint_progress_sheen(
+    cr: &Context,
+    Rect(x, y, width, height): Rect,
+    phase: f64,
+) -> Result<(), cairo::Error> {
+    let half_width = (width * 0.25).clamp(12., 116.);
+    let center = x - half_width + phase * (width + 2. * half_width);
+    let sheen = LinearGradient::new(center - half_width, y, center + half_width, y);
+    sheen.add_color_stop_rgba(0., 1., 1., 1., 0.);
+    sheen.add_color_stop_rgba(0.33, 1., 1., 1., 0.18);
+    sheen.add_color_stop_rgba(0.56, 1., 1., 1., 1.);
+    sheen.add_color_stop_rgba(1., 1., 1., 1., 0.);
+    rounded(cr, x, y, width, height, height / 2.);
+    cr.set_source(sheen)?;
+    cr.fill()
+}
+
 impl Home {
     pub(super) fn update_screen_visible(&self) -> bool {
         self.page == Page::Settings && self.overlay == Overlay::None && self.update_screen.is_some()
+    }
+
+    pub(super) fn update_sheen_progress(&self) -> Option<u8> {
+        if self.reduced_motion || !self.update_screen_visible() {
+            return None;
+        }
+        match self.update_screen.as_ref()? {
+            Screen::Running { progress, password: None } if *progress > 0 => Some(*progress),
+            _ => None,
+        }
     }
 
     pub(super) fn press_update_password(&mut self, sym: Keysym, controller: bool) -> Option<HomeAction> {
@@ -363,21 +395,26 @@ impl Home {
             );
         }
         if let Screen::Running { progress, .. } = dialog {
-            let width = 860.;
-            let x = center - width / 2.;
-            let y = mid + layout.y(78.);
-            cr.set_line_width(4.);
-            cr.set_line_cap(cairo::LineCap::Round);
+            let Rect(x, y, width, height) = progress_bar(layout);
+            rounded(cr, x, y, width, height, height / 2.);
             cr.set_source_rgba(1., 1., 1., 0.21);
-            cr.move_to(x, y);
-            cr.line_to(x + width, y);
-            cr.stroke()?;
+            cr.fill()?;
             if *progress > 0 {
-                cr.set_source_rgb(1., 1., 1.);
-                cr.move_to(x, y);
-                cr.line_to(x + width * f64::from(*progress) / 100., y);
-                cr.stroke()?;
+                let filled = width * f64::from(*progress) / 100.;
+                rounded(cr, x, y, filled, height, height / 2.);
+                let alpha = if self.reduced_motion { 1. } else { 0.76 };
+                cr.set_source_rgba(1., 1., 1., alpha);
+                cr.fill()?;
             }
+            label(
+                cr,
+                &format!("{progress}%"),
+                (x + width, y + height + 36.),
+                29.,
+                500,
+                (0.94, 0.95, 0.98),
+                Align::Right,
+            );
         }
         let selection = usize::from(matches!(
             dialog,
@@ -414,6 +451,7 @@ mod tests {
     fn progress_is_a_thin_white_line_over_a_transparent_screen() {
         let mut home = Home::new();
         home.update_screen = Some(Screen::Running { progress: 65, password: None });
+        home.reduced_motion = true;
         let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, 2880, 1800).unwrap();
         let layout = Layout { height: 1800. };
         {
@@ -430,6 +468,32 @@ mod tests {
         assert_eq!(pixel(1200, 978), 0xffff_ffff);
         assert_eq!(pixel(1200, 974), 0);
         assert!((1..255).contains(&(pixel(1700, 978) >> 24)));
+        assert!((985..1018).any(|y| (1780..1870).any(|x| pixel(x, y) != 0)));
+    }
+
+    #[test]
+    fn sheen_sweeps_right_and_stays_inside_the_filled_bar() {
+        let render = |phase| {
+            let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, 220, 16).unwrap();
+            {
+                let cr = Context::new(&image).unwrap();
+                paint_progress_sheen(&cr, Rect(20., 6., 160., 4.), phase).unwrap();
+            }
+            let stride = image.stride() as usize;
+            let data = image.data().unwrap();
+            let alpha = |x: usize, y: usize| {
+                let start = y * stride + x * 4;
+                (u32::from_ne_bytes(data[start..start + 4].try_into().unwrap()) >> 24) as u8
+            };
+            [alpha(44, 7), alpha(164, 7), alpha(182, 7), alpha(44, 5)]
+        };
+
+        let early = render(0.25);
+        let late = render(0.75);
+        assert!(early[0] > 200 && early[1] == 0);
+        assert!(late[1] > 200 && late[0] == 0);
+        assert_eq!(&early[2..], &[0, 0]);
+        assert_eq!(&late[2..], &[0, 0]);
     }
 
     #[test]

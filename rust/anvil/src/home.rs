@@ -923,6 +923,7 @@ impl Home {
                 && (!self.intro.done
                     || self.intro.login_shade(now) > 0.
                     || self.status.moving(now)
+                    || self.update_sheen_progress().is_some()
                     || self.library_animating(now)
                     || self.carousel_orbit(now).is_some()
                     || self

@@ -4,7 +4,10 @@ use super::{
     CustomRenderElements, Home, ImportAll, ImportMem, Layer, Layout, Output, Renderer, Revision,
     Scene,
 };
+use std::time::Instant;
+
 use crate::home::{
+    updates::{paint_progress_sheen, progress_bar},
     visual::{settings_highlight, Rect},
     DESIGN_WIDTH, SCALES,
 };
@@ -16,6 +19,8 @@ pub(super) struct SettingsLayers {
     highlight: Option<Layer>,
     dropdown: Option<Layer>,
     update_screen: Option<Layer>,
+    update_sheen: Option<Layer>,
+    sheen_started: Option<Instant>,
     pub(super) snapshot: Option<(u64, u64)>,
     category: Option<usize>,
     values: Vec<String>,
@@ -31,6 +36,7 @@ impl Scene {
         elements: &mut Vec<CustomRenderElements<R>>,
         output: Output,
         layout: Layout,
+        now: Instant,
         time: &str,
         minute: u64,
     ) where
@@ -38,6 +44,21 @@ impl Scene {
         R::TextureId: Clone + Send + 'static,
     {
         let layers = &mut self.settings;
+        if let Some(progress) = home.update_sheen_progress() {
+            let started = *layers.sheen_started.get_or_insert(now);
+            let phase = (now.saturating_duration_since(started).as_secs_f64() / 1.8).fract();
+            let Rect(x, y, width, height) = progress_bar(layout);
+            let filled = Rect(x, y, width * f64::from(progress) / 100., height);
+            let bounds = output.region(x, y, x + filled.2, y + height);
+            output.add(
+                elements, renderer, &mut layers.update_sheen, bounds, 1, false,
+                Revision { frame: Some(now), ..Revision::fixed(u64::from(progress), 0) },
+                1., 0., |cr| paint_progress_sheen(cr, filled, phase),
+            );
+        } else {
+            layers.update_sheen = None;
+            layers.sheen_started = None;
+        }
         if let Some(screen) = &home.update_screen {
             let center = DESIGN_WIDTH / 2.;
             let mid = layout.height / 2.;
@@ -141,13 +162,14 @@ mod tests {
     use super::*;
     use crate::home::{updates::Screen, Page};
     use smithay::backend::renderer::{element::Element, pixman::PixmanRenderer};
-    use std::time::Instant;
+    use std::time::Duration;
 
     #[test]
     fn update_screen_reuses_the_settings_wallpaper_and_hides_controls() {
         let mut home = Home::new();
         home.page = Page::Settings;
         home.intro.done = true;
+        home.reduced_motion = true;
         let mut scene = Scene::default();
         let mut renderer = PixmanRenderer::new().unwrap();
 
@@ -161,4 +183,35 @@ mod tests {
         assert_eq!(updates.len(), 2);
         assert_eq!(updates.last().unwrap().id(), &background);
     }
+
+    #[test]
+    fn update_sheen_repaints_only_its_own_layer() {
+        let mut home = Home::new();
+        home.page = Page::Settings;
+        home.intro.done = true;
+        home.reduced_motion = false;
+        home.update_screen = Some(Screen::Running { progress: 65, password: None });
+        assert!(home.animating());
+
+        let mut scene = Scene::default();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let now = Instant::now();
+        let first = scene.render(&mut home, &mut renderer, (1280, 800), 1., now, "18:48", 0);
+        let later = scene.render(
+            &mut home, &mut renderer, (1280, 800), 1.,
+            now + Duration::from_millis(550), "18:48", 0,
+        );
+        assert_eq!(first.len(), 3);
+        assert_eq!(later.len(), 3);
+        assert_eq!(first[0].id(), later[0].id());
+        assert_ne!(first[0].current_commit(), later[0].current_commit());
+        for index in 1..3 {
+            assert_eq!(first[index].id(), later[index].id());
+            assert_eq!(first[index].current_commit(), later[index].current_commit());
+        }
+
+        home.reduced_motion = true;
+        assert!(home.update_sheen_progress().is_none());
+    }
+
 }
