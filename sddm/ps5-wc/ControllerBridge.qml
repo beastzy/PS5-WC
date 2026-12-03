@@ -6,6 +6,7 @@ QtObject {
     property bool active: false
     property bool controllerEnabled: true
     property bool audioEnabled: false
+    property bool startupPlaying: false
     readonly property bool connected: pad.connected
     readonly property bool managerAvailable: manager.available
     signal action(string name)
@@ -35,6 +36,7 @@ QtObject {
     }
     property Input.GreeterAudio sound: Input.GreeterAudio {
         directory: Qt.resolvedUrl("audio/")
+        startupPlaying: bridge.startupPlaying
         active: bridge.active && bridge.audioEnabled
     }
 }

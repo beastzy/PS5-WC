@@ -96,7 +96,7 @@ install_dependencies() {
         case "$family" in
             arch|cachyos|manjaro|endeavouros)
                 set --
-                if [ "$theme" = yes ]; then set -- sddm qt6-declarative qt6-svg; fi
+                if [ "$theme" = yes ]; then set -- sddm qt6-declarative qt6-svg qt6-imageformats; fi
                 if "$theme_only"; then
                     run sudo pacman -S --needed --noconfirm base-devel python sdl3 libsndfile "$@"
                     return
@@ -116,7 +116,8 @@ install_dependencies() {
                     fi
                     set -- sddm qt6-base-dev qt6-declarative-dev qml6-module-qtquick \
                         qml6-module-qtquick-controls qml6-module-qtquick-templates \
-                        qml6-module-qtquick-window qml6-module-qtqml-workerscript libqt6svg6
+                        qml6-module-qtquick-window qml6-module-qtqml-workerscript libqt6svg6 \
+                        qt6-image-formats-plugins
                 fi
                 run sudo apt-get update
                 if "$theme_only"; then
@@ -135,7 +136,7 @@ install_dependencies() {
                 ;;
             fedora|nobara)
                 set --
-                if [ "$theme" = yes ]; then set -- sddm gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg; fi
+                if [ "$theme" = yes ]; then set -- sddm gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg qt6-qtimageformats; fi
                 if "$theme_only"; then
                     run sudo dnf install -y pkgconf-pkg-config python3 SDL3-devel libsndfile-devel "$@"
                     return

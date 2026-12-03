@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QLockFile>
@@ -96,6 +97,7 @@ class GreeterAudio : public QObject {
     Q_PROPERTY(QUrl directory MEMBER directory)
     Q_PROPERTY(bool active READ isActive WRITE setActive NOTIFY activeChanged)
     Q_PROPERTY(bool playing READ isPlaying NOTIFY playingChanged)
+    Q_PROPERTY(bool startupPlaying READ isStartupPlaying WRITE setStartupPlaying NOTIFY startupPlayingChanged)
 public:
     explicit GreeterAudio(QObject *parent = nullptr) : QObject(parent) {
         connect(&timer, &QTimer::timeout, this, &GreeterAudio::pump);
@@ -105,6 +107,19 @@ public:
 
     bool isActive() const { return active; }
     bool isPlaying() const { return music != nullptr; }
+    bool isStartupPlaying() const { return startupPlaying; }
+
+    void setStartupPlaying(bool enabled) {
+        if (startupPlaying == enabled)
+            return;
+        startupPlaying = enabled;
+        if (startupPlaying)
+            bootClock.start();
+        closeTrack();
+        if (active)
+            timer.start(1);
+        emit startupPlayingChanged();
+    }
 
     void setActive(bool enabled) {
         if (active == enabled)
@@ -135,6 +150,7 @@ public:
 signals:
     void activeChanged();
     void playingChanged();
+    void startupPlayingChanged();
 
 private:
     struct Effect {
@@ -183,15 +199,6 @@ private:
     bool start() {
         if (!connectDevice())
             return false;
-        SF_INFO info{};
-        track = open("music.mp3", info);
-        if (!track || info.channels < 1 || info.channels > 2)
-            return false;
-        music = stream(info, 0.46f);
-        if (!music)
-            return false;
-        channels = info.channels;
-
         for (auto &effect : effects) {
             const auto filename = QByteArray(effect.name) + ".mp3";
             SF_INFO cueInfo{};
@@ -208,36 +215,63 @@ private:
             }
             sf_close(file);
         }
+        return true;
+    }
+
+    bool openTrack() {
+        SF_INFO info{};
+        // The boot clip includes the reference's initial silence and particle cue.
+        track = open(startupPlaying ? "boot.flac" : "music.mp3", info);
+        if (!track || info.channels < 1 || info.channels > 2)
+            return false;
+        if (startupPlaying) {
+            const auto position = sf_count_t(bootClock.elapsed()) * info.samplerate / 1000;
+            if (position >= info.frames || sf_seek(track, position, SEEK_SET) < 0)
+                return false;
+        }
+
+        music = stream(info, startupPlaying ? 2.5f : 0.46f);
+        if (!music)
+            return false;
+        channels = info.channels;
         emit playingChanged();
         return true;
     }
 
     void pump() {
+        if (!device && !start()) {
+            close();
+            if (++attempts < 8)
+                timer.start(400);
+            return;
+        }
         if (!music) {
-            if (!start()) {
-                close();
-                if (++attempts < 8)
-                    timer.start(400);
+            if (!openTrack()) {
+                closeTrack();
+                timer.stop();
                 return;
             }
             timer.start(24);
         }
-        while (SDL_GetAudioStreamQueued(music) >= 0 &&
-               SDL_GetAudioStreamQueued(music) < int(buffer.size() * sizeof(float))) {
+        const int chunkBytes = buffer.size() * sizeof(float);
+        int queued = SDL_GetAudioStreamQueued(music);
+        while (queued >= 0 && queued < chunkBytes) {
             auto frames = sf_readf_float(track, buffer.data(), buffer.size() / channels);
+            if (frames == 0 && startupPlaying) {
+                SDL_FlushAudioStream(music);
+                timer.stop();
+                return;
+            }
             if (frames == 0 && sf_seek(track, 0, SEEK_SET) == 0)
                 frames = sf_readf_float(track, buffer.data(), buffer.size() / channels);
-            if (frames <= 0 || !SDL_PutAudioStreamData(music, buffer.data(), int(frames * channels * sizeof(float))))
+            const int bytes = int(frames * channels * sizeof(float));
+            if (frames <= 0 || !SDL_PutAudioStreamData(music, buffer.data(), bytes))
                 break;
+            queued += bytes;
         }
     }
 
-    void close() {
-        timer.stop();
-        for (auto &effect : effects) {
-            SDL_DestroyAudioStream(effect.stream);
-            effect.stream = nullptr;
-        }
+    void closeTrack() {
         if (music) {
             SDL_DestroyAudioStream(music);
             music = nullptr;
@@ -247,6 +281,15 @@ private:
             sf_close(track);
             track = nullptr;
         }
+    }
+
+    void close() {
+        timer.stop();
+        for (auto &effect : effects) {
+            SDL_DestroyAudioStream(effect.stream);
+            effect.stream = nullptr;
+        }
+        closeTrack();
         if (device) {
             SDL_CloseAudioDevice(device);
             device = 0;
@@ -258,6 +301,7 @@ private:
     }
 
     QUrl directory;
+    QElapsedTimer bootClock;
     QTimer timer;
     SDL_AudioDeviceID device = 0;
     SDL_AudioStream *music = nullptr;
@@ -266,6 +310,7 @@ private:
     std::array<Effect, 4> effects{{{"move", 2.2f}, {"select", 1.45f}, {"back", 1.45f}, {"dialog", 1.45f}}};
     int channels = 0;
     int attempts = 0;
+    bool startupPlaying = false;
     bool active = false;
     bool ownsAudio = false;
 };

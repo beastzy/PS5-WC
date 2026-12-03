@@ -216,7 +216,8 @@ Rectangle {
         onLoaded: {
             item.active = Qt.binding(() => root.Window.window !== null && root.Window.window.active)
             item.controllerEnabled = Qt.binding(() => root.controllerEnabled)
-            item.audioEnabled = Qt.binding(() => root.audioEnabled && !root.loginComplete)
+            item.audioEnabled = Qt.binding(() => root.profilesReady && root.audioEnabled && !root.loginComplete)
+            item.startupPlaying = Qt.binding(() => startup.showing)
         }
     }
     Connections {
@@ -277,6 +278,15 @@ Rectangle {
         elapsed: startup.showing ? startup.elapsed : startup.duration
         idleMotion: root.profilesReady && !startup.showing && !root.loginComplete
                     && root.Window.window !== null && root.Window.window.active
+    }
+    AnimatedImage {
+        anchors.fill: parent
+        // Particle sweep from https://www.youtube.com/watch?v=k_6M31kHTzk (9.843–13.380).
+        source: startup.showing ? "boot-particles.webp" : ""
+        playing: startup.showing && startup.elapsed >= 9.673 && startup.elapsed < 13.64
+        opacity: startup.fade(9.84, 10.06) * (1 - startup.fade(13.19, 13.63))
+        visible: status === AnimatedImage.Ready && opacity > 0
+        cache: false
     }
     Text {
         anchors.horizontalCenter: parent.horizontalCenter
