@@ -50,6 +50,7 @@ pub(super) struct Hubs {
     pub(super) welcome_focus: Option<usize>,
     widgets: u8,
     theme: u8,
+    wallpaper: PathBuf,
     playtime: BTreeMap<String, Option<u64>>,
     achievements: BTreeMap<u32, GameProgress>,
     welcome_achievement: Option<String>,
@@ -62,8 +63,15 @@ pub(super) struct Hubs {
 
 impl Hubs {
     pub(super) fn load(root: &std::path::Path) -> Self {
+        let custom_wallpaper = root.join("state/welcome-theme/wallpaper.png");
+        let wallpaper = if custom_wallpaper.is_file() {
+            custom_wallpaper
+        } else {
+            root.join("assets/ui/welcome-hub-wallpaper.png")
+        };
         let mut hubs = Self {
             widgets: 31,
+            wallpaper,
             ..Default::default()
         };
         for line in fs::read_to_string(root.join("state/hubs.conf"))
@@ -1701,7 +1709,7 @@ impl Home {
     }
 
     pub(super) fn welcome_wallpaper_path(&self) -> Option<PathBuf> {
-        (self.hubs.theme == 0).then(|| self.root.join("state/welcome-theme/wallpaper.png"))
+        (self.hubs.theme == 0).then(|| self.hubs.wallpaper.clone())
     }
 
     pub(super) fn welcome_wallpaper(&mut self) -> Option<cairo::ImageSurface> {
