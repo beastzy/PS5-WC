@@ -27,6 +27,7 @@ Rectangle {
     readonly property bool startupEnabled: typeof config !== "undefined" && config.boolValue("StartupIntroEnabled")
     property bool profilesReady: false
     property bool playStartup: false
+    property real skipFade: 1
     property date now: new Date()
 
     function cue(name) {
@@ -142,7 +143,8 @@ Rectangle {
 
     function controllerAction(action) {
         if (startup.showing) {
-            startup.finish()
+            if (action === "select" || action === "back")
+                startup.finish(true)
             return
         }
         if (busy || powerMenu.opened) return
@@ -269,36 +271,42 @@ Rectangle {
     Timer { interval: 1000; running: true; repeat: true; onTriggered: root.now = new Date() }
     Backdrop {
         anchors.fill: parent
-        introArtwork: root.playStartup ? Qt.resolvedUrl("intro-background.png") : ""
-        introOpacity: startup.showing ? startup.opacity : 0
-        introElapsed: startup.showing ? startup.elapsed : 0
+        artwork: Qt.resolvedUrl("intro-background.png")
+        warmOpacity: !root.profilesReady ? 0 : startup.warmOpacity
+        blueOpacity: startup.blueOpacity
+        elapsed: startup.showing ? startup.elapsed : startup.duration
+        idleMotion: root.profilesReady && !startup.showing && !root.loginComplete
+                    && root.Window.window !== null && root.Window.window.active
+    }
+    Text {
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: root.height * 0.139
+        text: qsTr("Welcome Back to PS5-WC")
+        font.pixelSize: Math.round(root.height * 0.05)
+        font.weight: Font.Light
+        color: "#f4f4f6"
+        visible: root.profilesReady && opacity > 0
+        opacity: startup.headingOpacity * root.skipFade
     }
     Item {
         id: profileContent
         anchors.fill: parent
-        visible: root.profilesReady && !startup.showing
-        enabled: visible
-        opacity: 1
-        NumberAnimation on opacity {
+        visible: root.profilesReady && opacity > 0
+        enabled: visible && !startup.showing
+        opacity: startup.profileOpacity * root.skipFade
+        NumberAnimation {
             id: profilesFade
-            running: false
+            target: root
+            property: "skipFade"
             from: 0
             to: 1
             duration: 430
             easing.type: Easing.OutCubic
         }
         Text {
-            x: root.width * 0.05
-            y: root.height * 0.053
-            text: qsTr("Welcome Back to PS5-WC")
-            font.pixelSize: 26 * root.u
-            font.weight: Font.Light
-            color: "#e4e3e6"
-        }
-        Text {
             anchors.right: parent.right
             anchors.rightMargin: root.width * 0.05
-            y: root.height * 0.053
+            y: root.height * 0.049
             text: Qt.formatTime(root.now, Qt.locale().timeFormat(Locale.ShortFormat))
             font.pixelSize: 26 * root.u
             font.weight: Font.Light
@@ -316,17 +324,37 @@ Rectangle {
             Keys.onEnterPressed: root.choose(root.selection)
             Keys.onSpacePressed: root.choose(root.selection)
             Keys.onDownPressed: sessions.forceActiveFocus()
+            transform: Translate { y: startup.profileOffset }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: parent.height * 0.26
+                y: parent.height * 0.222
                 text: qsTr("Who’s using this controller?")
-                color: "#f4f4f6"
-                font.pixelSize: 48 * root.u
+                color: "#e4e3e6"
+                font.pixelSize: Math.round(root.height * 0.028)
                 font.weight: Font.Light
+            }
+            Column {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: profiles.top
+                anchors.bottomMargin: root.height * 0.005
+                visible: !!controller.item && controller.item.connected
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "1"
+                    color: "#f4f4f6"
+                    font.pixelSize: Math.round(root.height * 0.016)
+                }
+                Image {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    source: "profile-controller.png"
+                    width: root.height * 0.039
+                    height: root.height * 0.024
+                    fillMode: Image.PreserveAspectFit
+                }
             }
             Row {
                 id: profiles
-                y: picker.height * 0.43
+                y: picker.height * 0.368
                 spacing: 34 * root.u
                 x: picker.width / 2 - other.width / 2 - root.selection * (other.width + spacing)
                 Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
@@ -646,9 +674,11 @@ Rectangle {
         id: startup
         enabledAtLaunch: root.playStartup
         anchors.fill: parent
-        onFinished: {
-            profileContent.opacity = 0
-            profilesFade.start()
+        onFinished: skipped => {
+            if (skipped) {
+                root.skipFade = 0
+                profilesFade.start()
+            }
             picker.forceActiveFocus()
         }
     }

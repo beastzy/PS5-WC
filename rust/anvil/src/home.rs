@@ -245,7 +245,8 @@ impl Home {
         let swap_confirm = read_toggle("swap_confirm");
         let do_not_disturb = read_toggle("do_not_disturb");
         let mut intro = Intro::default();
-        intro.done = reduced_motion || std::env::var_os("PS5_WC_SKIP_WELCOME").is_some();
+        intro.done = reduced_motion;
+        intro.greeter_entrance = std::env::var_os("PS5_WC_SKIP_WELCOME").is_some();
         intro.notices = reduced_motion;
         intro.login_fade = !reduced_motion && std::env::var_os("PS5_WC_LOGIN_FADE").is_some();
         let profile = visual::profile(&root);
@@ -879,15 +880,15 @@ impl Home {
             return;
         }
         let elapsed = self.intro.elapsed(now).unwrap_or_default();
-        if !self.intro.home_cue && elapsed >= intro::ENTRANCE_START {
+        if !self.intro.home_cue && elapsed >= self.intro.entrance_start() {
             self.intro.home_cue = true;
             self.cue(Cue::Home);
         }
-        if !self.intro.notices && elapsed >= intro::NOTICES_START {
+        if !self.intro.notices && elapsed >= self.intro.notices_start() {
             self.intro.notices = true;
             self.show_peripherals(self.status.controller, true, now);
         }
-        self.intro.done = elapsed >= intro::END;
+        self.intro.done = elapsed >= self.intro.end();
     }
 
     fn finish_intro(&mut self, now: Instant) {
@@ -934,10 +935,8 @@ impl Home {
         if self.intro.done {
             return true;
         }
-        if self
-            .intro
-            .elapsed(now)
-            .is_none_or(|elapsed| elapsed < WELCOME_DURATION)
+        if !self.intro.greeter_entrance
+            && self.intro.elapsed(now).is_none_or(|elapsed| elapsed < WELCOME_DURATION)
         {
             if skip {
                 self.finish_intro(now);

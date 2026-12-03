@@ -575,6 +575,7 @@ impl Scene {
         self.welcome_particles.clear();
         let header = intro.map_or(1.0, |phase| phase.header);
         let info = intro.map_or(1.0, |phase| phase.info);
+        let backdrop_alpha = intro.map_or(1.0, |phase| phase.backdrop);
         let entrance = intro.and_then(|phase| phase.entrance);
         let moving = entrance.is_some()
             || home
@@ -699,7 +700,8 @@ impl Scene {
             let divisor = wallpaper.as_ref().map_or(2.0, |art| output.backdrop_divisor(Some(art)));
             output.add(
                 &mut elements, renderer, &mut self.welcome_backdrop, whole, divisor, true,
-                Revision::fixed(home.welcome_theme(), u64::from(wallpaper.is_some())), 1.0, 0.0,
+                Revision::fixed(home.welcome_theme(), u64::from(wallpaper.is_some())),
+                backdrop_alpha, 0.0,
                 |cr| home.paint_welcome_backdrop(cr, layout, wallpaper.as_ref()),
             );
             self.welcome_backdrop.as_ref()
@@ -716,12 +718,20 @@ impl Scene {
             };
             output.add(
                 &mut elements, renderer, slot, whole, divisor, true,
-                Revision::fixed(1, u64::from(background.is_some())), 1.0, 0.0,
+                Revision::fixed(1, u64::from(background.is_some())),
+                backdrop_alpha, 0.0,
                 |cr| home.paint_background_art(cr, layout, background.as_ref(), hero),
             );
             slot.as_ref()
         };
         self.current_tile = backdrop.cloned().map(|backdrop| PresentedTile { selection, backdrop, details });
+        if backdrop_alpha < 1.0 {
+            output.add(
+                &mut elements, renderer, &mut self.hub_background, whole,
+                output.backdrop_divisor(None), true, Revision::fixed(0, 0), 1.0, 0.0,
+                |cr| home.paint_warm_gradient(cr, layout),
+            );
+        }
         elements
     }
 
