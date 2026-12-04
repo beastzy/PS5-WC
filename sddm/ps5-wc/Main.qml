@@ -4,11 +4,13 @@ import QtQuick.Controls.Basic
 Rectangle {
     id: root
 
-    component SheenMenuItem: MenuItem {
-        id: menuAction
-        FocusSheen {
-            anchors.fill: parent
-            highlighted: menuAction.highlighted && menuAction.visible && menuAction.enabled
+    component PowerButton: ActionButton {
+        id: powerAction
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                event.accepted = true
+                if (!event.isAutoRepeat) powerAction.clicked()
+            }
         }
     }
     width: 1280
@@ -149,13 +151,36 @@ Rectangle {
         if (success && sddm.canReboot) sddm.reboot()
     }
 
+    function focusSignIn() {
+        (root.signing ? root.entryField : picker).forceActiveFocus()
+    }
+
+    function focusPower(fallback) {
+        if (power.visible && power.enabled)
+            power.forceActiveFocus()
+        else if (fallback)
+            fallback.forceActiveFocus()
+    }
+
+    function focusLeftOfPower() {
+        (loginManager.visible ? loginManager : sessions).forceActiveFocus()
+    }
+
     function controllerAction(action) {
         if (startup.showing) {
             if (action === "select" || action === "back")
                 startup.finish(true)
             return
         }
-        if (busy || powerMenu.opened) return
+        if (busy) return
+        if (powerMenu.opened) {
+            if (action === "back") powerMenu.close()
+            if (action === "up" && restart.enabled) restart.forceActiveFocus()
+            if (action === "down" && shutDown.enabled) shutDown.forceActiveFocus()
+            if (action === "select" && restart.activeFocus) restart.clicked()
+            else if (action === "select" && shutDown.activeFocus) shutDown.clicked()
+            return
+        }
         if (managerChooser.opened) {
             if (changingManager) return
             if (action === "back") {
@@ -177,13 +202,20 @@ Rectangle {
         }
         if (loginManager.activeFocus) {
             if (action === "select") managerChooser.open()
-            if (action === "up" || action === "back") picker.forceActiveFocus()
+            if (action === "up" || action === "back") focusSignIn()
             if (action === "left") sessions.forceActiveFocus()
+            if (action === "right" || action === "down") focusPower(null)
+            return
+        }
+        if (power.activeFocus) {
+            if (action === "select") powerMenu.open()
+            if (action === "up" || action === "back") focusSignIn()
+            if (action === "left") focusLeftOfPower()
             return
         }
         if (action === "back") {
             if (sessions.activeFocus)
-                (signing ? password : picker).forceActiveFocus()
+                focusSignIn()
             else if (signing)
                 back()
             return
@@ -191,9 +223,12 @@ Rectangle {
         if (sessions.activeFocus) {
             if (action === "left") sessions.decrementCurrentIndex()
             if (action === "right") sessions.incrementCurrentIndex()
-            if (action === "down" && loginManager.visible) loginManager.forceActiveFocus()
+            if (action === "down") {
+                if (loginManager.visible) loginManager.forceActiveFocus()
+                else focusPower(null)
+            }
             if (action === "select" || action === "up")
-                (signing ? password : picker).forceActiveFocus()
+                focusSignIn()
             return
         }
         if (signing) {
@@ -204,7 +239,7 @@ Rectangle {
             if (action === "down") keyboard.move(0, 1)
             if (action === "select") keyboard.activate()
         } else {
-            if (action === "down") sessions.forceActiveFocus()
+            if (action === "down") focusPower(sessions)
             if (action === "left") moveProfile(-1)
             if (action === "right") moveProfile(1)
             if (action === "select") choose(selection, true)
@@ -359,7 +394,7 @@ Rectangle {
             Keys.onReturnPressed: root.choose(root.selection)
             Keys.onEnterPressed: root.choose(root.selection)
             Keys.onSpacePressed: root.choose(root.selection)
-            Keys.onDownPressed: sessions.forceActiveFocus()
+            Keys.onDownPressed: root.focusPower(sessions)
             transform: Translate { y: startup.profileOffset }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -559,13 +594,14 @@ Rectangle {
             onCurrentIndexChanged: if (activeFocus) root.cue("move")
             Accessible.name: qsTr("Desktop session")
             Keys.onDownPressed: event => {
-                if (popup.opened || !loginManager.visible) event.accepted = false
-                else loginManager.forceActiveFocus()
+                if (popup.opened) event.accepted = false
+                else if (loginManager.visible) loginManager.forceActiveFocus()
+                else if (power.visible) root.focusPower(null)
+                else event.accepted = false
             }
             Keys.onUpPressed: event => {
                 if (popup.opened) event.accepted = false
-                else if (root.signing) password.forceActiveFocus()
-                else picker.forceActiveFocus()
+                else root.focusSignIn()
             }
             background: Rectangle {
                 color: sessions.activeFocus ? "#47494f" : "#24252b"
@@ -607,6 +643,8 @@ Rectangle {
             enabled: !root.busy
             KeyNavigation.up: picker
             KeyNavigation.left: sessions
+            Keys.onRightPressed: root.focusPower(null)
+            Keys.onDownPressed: root.focusPower(null)
             Keys.onReturnPressed: managerChooser.open()
             onClicked: managerChooser.open()
         }
@@ -702,7 +740,7 @@ Rectangle {
             text: controller.item && controller.item.connected ? qsTr("✕   Select") : qsTr("↵   Select")
             font.pixelSize: 19 * root.u
         }
-        ActionButton {
+        PowerButton {
             id: power
             text: "⏻"
             Accessible.name: qsTr("Power options")
@@ -712,19 +750,60 @@ Rectangle {
             unit: root.u
             visible: sddm.canPowerOff || sddm.canReboot
             enabled: !root.busy
+            Keys.onUpPressed: root.focusSignIn()
+            Keys.onEscapePressed: root.focusSignIn()
+            Keys.onLeftPressed: root.focusLeftOfPower()
             onClicked: powerMenu.open()
-            Menu {
+            Popup {
                 id: powerMenu
-                y: -height
+                y: -height - 10 * root.u
                 x: (power.width - width) / 2
-                background: PopupSurface {
-                    implicitWidth: 200
-                    radius: 12 * root.u
+                width: 290 * root.u
+                padding: 16 * root.u
+                focus: true
+                modal: true
+                dim: false
+                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                background: PopupSurface { radius: 14 * root.u }
+                onOpened: (restart.enabled ? restart : shutDown).forceActiveFocus()
+                onClosed: if (power.visible && power.enabled) power.forceActiveFocus()
+                contentItem: Column {
+                    spacing: 9 * root.u
+
+                    Text {
+                        width: parent.width
+                        text: qsTr("Power options")
+                        color: "#f5f5f7"
+                        font.pixelSize: 22 * root.u
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                    PowerButton {
+                        id: restart
+                        width: parent.width
+                        unit: root.u
+                        text: qsTr("Restart")
+                        enabled: sddm.canReboot
+                        opacity: enabled ? 1 : 0.55
+                        KeyNavigation.down: shutDown
+                        onClicked: {
+                            powerMenu.close()
+                            sddm.reboot()
+                        }
+                    }
+                    PowerButton {
+                        id: shutDown
+                        width: parent.width
+                        unit: root.u
+                        text: qsTr("Power Off")
+                        enabled: sddm.canPowerOff
+                        opacity: enabled ? 1 : 0.55
+                        KeyNavigation.up: restart
+                        onClicked: {
+                            powerMenu.close()
+                            sddm.powerOff()
+                        }
+                    }
                 }
-                palette.text: "#f3f3f3"
-                palette.buttonText: "#f3f3f3"
-                SheenMenuItem { text: qsTr("Restart"); enabled: sddm.canReboot; onTriggered: sddm.reboot() }
-                SheenMenuItem { text: qsTr("Power Off"); enabled: sddm.canPowerOff; onTriggered: sddm.powerOff() }
             }
         }
     }
