@@ -249,7 +249,6 @@ impl Home {
         intro.done = reduced_motion;
         intro.greeter_entrance = std::env::var_os("PS5_WC_SKIP_WELCOME").is_some();
         intro.notices = reduced_motion;
-        intro.login_fade = !reduced_motion && std::env::var_os("PS5_WC_LOGIN_FADE").is_some();
         let profile = visual::profile(&root);
         let favorites = favorites::Favorites::read(&root);
         let hubs = hubs::Hubs::load(&root);
@@ -743,6 +742,7 @@ impl Home {
             previous,
             index,
             sample,
+            self.page,
             self.carousel_motion.as_ref(),
             self.reduced_motion,
         ));
@@ -923,7 +923,6 @@ impl Home {
             || self.focus_sheen_phase(now).is_some()
             || (self.visible
                 && (!self.intro.done
-                    || self.intro.login_shade(now) > 0.
                     || self.status.moving(now)
                     || self.update_sheen_progress().is_some()
                     || self.library_animating(now)
@@ -1779,8 +1778,6 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     }
 
     let home = &mut state.home;
-    // Decode the shared wallpaper before presenting its first screen.
-    let _ = home.art(&home.asset(visual::WARM_GRADIENT));
     let mut files = [
         "icons/ps-background.png",
         "icons/search.png",
@@ -1793,6 +1790,13 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
     .into_iter()
     .map(|path| home.asset(path))
     .collect::<Vec<_>>();
+    let warm = home.asset(visual::WARM_GRADIENT);
+    if home.intro.greeter_entrance {
+        files.push(warm);
+    } else {
+        // The compositor's Welcome screen needs this texture on its first frame.
+        let _ = home.art(&warm);
+    }
     files.push(home.profile.clone());
     if let Some(wallpaper) = home.welcome_wallpaper_path() {
         if home.intro.greeter_entrance {

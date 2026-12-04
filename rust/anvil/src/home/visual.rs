@@ -71,6 +71,7 @@ pub(super) struct CarouselMotion {
     from: CarouselPose,
     to: CarouselPose,
     start: Instant,
+    duration: Duration,
     rapid: bool,
     offset_tangent: f64,
     reduced_motion: bool,
@@ -81,10 +82,13 @@ impl CarouselMotion {
         from: CarouselPose,
         selected: usize,
         start: Instant,
+        page: Page,
         previous: Option<&Self>,
         reduced_motion: bool,
     ) -> Self {
         let to = CarouselPose::resting(selected);
+        // Match the Games and Apps clocks in the original Console DE.
+        let duration = Duration::from_millis(if page == Page::Apps { 260 } else { 340 });
         let rapid = previous.is_some_and(|previous| {
             start.saturating_duration_since(previous.start) < RAPID_SELECTION_INTERVAL
         });
@@ -95,10 +99,10 @@ impl CarouselMotion {
                 / (2.0 * sample.as_secs_f64());
             // Preserve direction across retargets, with only a small amount
             // of follow-through when input reverses.
-            let tangent = velocity * Self::duration(rapid).as_secs_f64();
+            let tangent = velocity * duration.as_secs_f64();
             (tangent / distance).clamp(-0.45, 3.0) * distance
         });
-        Self { from, to, start, rapid, offset_tangent, reduced_motion }
+        Self { from, to, start, duration, rapid, offset_tangent, reduced_motion }
     }
 
     pub(super) fn active(&self, now: Instant) -> bool {
@@ -106,11 +110,7 @@ impl CarouselMotion {
     }
 
     pub(super) fn travelling(&self, now: Instant) -> bool {
-        !self.reduced_motion && now.saturating_duration_since(self.start) < Self::duration(self.rapid)
-    }
-
-    fn duration(rapid: bool) -> Duration {
-        Duration::from_millis(if rapid { 145 } else { 270 })
+        !self.reduced_motion && now.saturating_duration_since(self.start) < self.duration
     }
 
     pub(super) fn backdrop_progress(&self, now: Instant) -> f64 {
@@ -144,15 +144,11 @@ impl CarouselMotion {
             return self.to;
         }
         let fraction = now.saturating_duration_since(self.start).as_secs_f64()
-            / Self::duration(self.rapid).as_secs_f64();
+            / self.duration.as_secs_f64();
         if fraction >= 1.0 {
             return self.to;
         }
-        let t = if self.rapid {
-            1.0 - (1.0 - fraction).powi(3)
-        } else {
-            carousel_easing(fraction)
-        };
+        let t = carousel_easing(fraction);
         let lerp = |from, to| from + (to - from) * t;
         let offset = if self.rapid {
             // Cubic Hermite interpolation with the prior entry speed and a
@@ -1238,10 +1234,10 @@ mod carousel_motion_tests {
     #[test]
     fn rapid_retarget_inherits_pose_and_settles_art_on_the_final_selection() {
         let start = Instant::now();
-        let first = CarouselMotion::new(CarouselPose::resting(0), 1, start, None, false);
+        let first = CarouselMotion::new(CarouselPose::resting(0), 1, start, Page::Games, None, false);
         let second_input = start + Duration::from_millis(93);
         let previous = first.pose(second_input);
-        let second = CarouselMotion::new(previous, 2, second_input, Some(&first), false);
+        let second = CarouselMotion::new(previous, 2, second_input, Page::Games, Some(&first), false);
         assert_eq!(second.pose(second_input).offset, previous.offset);
         assert_eq!(second.pose(second_input).grow, previous.grow);
         let sample = Duration::from_millis(1);
@@ -1252,10 +1248,10 @@ mod carousel_motion_tests {
         let third_input = second_input + Duration::from_millis(93);
         assert_eq!(second.detail_progress(third_input), 0.0);
 
-        let third = CarouselMotion::new(second.pose(third_input), 1, third_input, Some(&second), false);
-        let arrived = third_input + Duration::from_millis(145);
+        let third = CarouselMotion::new(second.pose(third_input), 1, third_input, Page::Games, Some(&second), false);
+        assert_eq!(third.detail_progress(third_input + Duration::from_millis(145)), 0.0);
+        let arrived = third_input + Duration::from_millis(340);
         assert_eq!(third.pose(arrived).grow, CarouselPose::resting(1).grow);
-        assert_eq!(third.detail_progress(arrived), 0.0);
         assert!(third.active(arrived));
         let settled = third_input + Duration::from_millis(260);
         assert_eq!(third.detail_progress(settled), 1.0);
@@ -1266,10 +1262,22 @@ mod carousel_motion_tests {
         assert!(third.backdrop_progress(deadline + sample) > 0.0);
         assert!(!third.active(deadline + Duration::from_millis(180)));
 
-        let reduced = CarouselMotion::new(previous, 2, second_input, None, true);
+        let reduced = CarouselMotion::new(previous, 2, second_input, Page::Games, None, true);
         assert_eq!(reduced.pose(second_input).grow, CarouselPose::resting(2).grow);
         let deadline = second_input + BACKDROP_SETTLE_DELAY;
         assert_eq!(reduced.backdrop_progress(deadline - sample), 0.0);
         assert_eq!(reduced.backdrop_progress(deadline), 1.0);
+    }
+
+    #[test]
+    fn carousel_uses_the_original_clock_on_each_tab() {
+        let start = Instant::now();
+        for (page, duration) in [(Page::Games, 340), (Page::Apps, 260)] {
+            let motion = CarouselMotion::new(CarouselPose::resting(0), 1, start, page, None, false);
+            assert!(motion.travelling(start + Duration::from_millis(duration - 1)));
+            assert!(!motion.travelling(start + Duration::from_millis(duration)));
+            let midpoint = motion.pose(start + Duration::from_millis(duration / 2));
+            assert!((midpoint.grow[1] - carousel_easing(0.5)).abs() < 1e-6);
+        }
     }
 }

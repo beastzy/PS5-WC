@@ -4,14 +4,14 @@ use super::visual::{carousel_easing, ENTRANCE_DURATION, WELCOME_DURATION};
 
 const REVEAL_PAUSE: f64 = 0.1;
 const HEADER_DURATION: f64 = 0.65;
-const LOGIN_FADE_SECONDS: f64 = 0.36;
 const INFO_DELAY: f64 = 0.5;
 const INFO_DURATION: f64 = 1.5;
 const ENTRANCE_START: f64 = WELCOME_DURATION + REVEAL_PAUSE;
-const GREETER_ENTRANCE_START: f64 = LOGIN_FADE_SECONDS + 0.07;
-const GREETER_CAROUSEL_DURATION: f64 = 0.74;
-const GREETER_NOTICES_START: f64 = GREETER_ENTRANCE_START + GREETER_CAROUSEL_DURATION + 0.05;
-const GREETER_END: f64 = 1.92;
+const GREETER_ENTRANCE_START: f64 = 0.07;
+const GREETER_CAROUSEL_END: f64 = GREETER_ENTRANCE_START + ENTRANCE_DURATION;
+const GREETER_NOTICES_START: f64 = GREETER_CAROUSEL_END + 0.05;
+const GREETER_INFO_START: f64 = GREETER_CAROUSEL_END + 0.11;
+const GREETER_END: f64 = GREETER_INFO_START + 0.64;
 const HEADER_START: f64 = ENTRANCE_START + ENTRANCE_DURATION;
 const NOTICES_START: f64 = HEADER_START + HEADER_DURATION;
 const END: f64 = NOTICES_START + INFO_DELAY + INFO_DURATION;
@@ -19,7 +19,6 @@ const END: f64 = NOTICES_START + INFO_DELAY + INFO_DURATION;
 #[derive(Debug, Default)]
 pub(super) struct Intro {
     pub(super) started: Option<Instant>,
-    pub(super) login_fade: bool,
     pub(super) greeter_entrance: bool,
     pub(super) home_cue: bool,
     pub(super) notices: bool,
@@ -53,14 +52,6 @@ impl Intro {
 
     pub(super) fn end(&self) -> f64 {
         if self.greeter_entrance { GREETER_END } else { END }
-    }
-
-    pub(super) fn login_shade(&self, now: Instant) -> f32 {
-        if !self.login_fade {
-            return 0.;
-        }
-        let progress = (self.elapsed(now).unwrap_or_default() / LOGIN_FADE_SECONDS).clamp(0., 1.);
-        (1. - progress * progress * (3. - 2. * progress)) as f32
     }
 
     pub(super) fn observe_welcome_render(&mut self, now: Instant, work: Duration, period: Duration) {
@@ -121,13 +112,12 @@ impl Intro {
         let fade =
             |start: f64, duration: f64| carousel_easing(((elapsed - start) / duration).clamp(0.0_f64, 1.0));
         if self.greeter_entrance {
-            let carousel_progress =
-                (elapsed - GREETER_ENTRANCE_START).max(0.0) / GREETER_CAROUSEL_DURATION;
             return Some(Phase {
                 welcome: None,
-                entrance: (carousel_progress < 1.0).then_some(carousel_progress * ENTRANCE_DURATION),
+                entrance: (elapsed < GREETER_CAROUSEL_END)
+                    .then_some((elapsed - GREETER_ENTRANCE_START).max(0.0)),
                 header: fade(GREETER_ENTRANCE_START, 0.54),
-                info: fade(1.28, GREETER_END - 1.28),
+                info: fade(GREETER_INFO_START, GREETER_END - GREETER_INFO_START),
             });
         }
         Some(Phase {
@@ -136,23 +126,5 @@ impl Intro {
             header: fade(HEADER_START, HEADER_DURATION),
             info: fade(NOTICES_START + INFO_DELAY, INFO_DURATION),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn login_fade_starts_on_the_first_presentation_target() {
-        let mut intro = Intro { login_fade: true, ..Default::default() };
-        let first = Instant::now();
-
-        assert_eq!(intro.login_shade(first), 1.);
-        intro.started = Some(first);
-        assert_eq!(intro.login_shade(first), 1.);
-        assert!((intro.login_shade(first + Duration::from_millis(180)) - 0.5).abs() < 0.01);
-        assert_eq!(intro.login_shade(first + Duration::from_millis(360)), 0.);
-        assert_eq!(Intro::default().login_shade(first), 0.);
     }
 }

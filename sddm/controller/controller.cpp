@@ -230,7 +230,7 @@ private:
                 return false;
         }
 
-        music = stream(info, startupPlaying ? 2.5f : 0.46f);
+        music = stream(info, startupPlaying ? 3.4f : 0.70f);
         if (!music)
             return false;
         channels = info.channels;
@@ -307,7 +307,8 @@ private:
     SDL_AudioStream *music = nullptr;
     SNDFILE *track = nullptr;
     std::array<float, 4096> buffer{};
-    std::array<Effect, 4> effects{{{"move", 2.2f}, {"select", 1.45f}, {"back", 1.45f}, {"dialog", 1.45f}}};
+    // Each cue leaves enough peak headroom to play over the music bed.
+    std::array<Effect, 4> effects{{{"move", 4.4f}, {"select", 2.0f}, {"back", 2.8f}, {"dialog", 3.7f}}};
     int channels = 0;
     int attempts = 0;
     bool startupPlaying = false;

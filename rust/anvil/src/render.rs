@@ -5,7 +5,6 @@ use smithay::{
         damage::{Error as OutputDamageTrackerError, OutputDamageTracker, RenderOutputResult},
         element::{
             memory::MemoryRenderBufferRenderElement,
-            solid::SolidColorRenderElement,
             surface::WaylandSurfaceRenderElement,
             utils::{
                 ConstrainAlign, ConstrainScaleBehavior, CropRenderElement, RelocateRenderElement,
@@ -33,7 +32,6 @@ smithay::backend::renderer::element::render_elements! {
     pub CustomRenderElements<R> where
         R: ImportAll + ImportMem;
     Home=MemoryRenderBufferRenderElement<R>,
-    LoginShade=SolidColorRenderElement,
     HomeClip=CropRenderElement<Wrap<MemoryRenderBufferRenderElement<R>>>,
     Cover=CropRenderElement<MemoryRenderBufferRenderElement<R>>,
     Pointer=PointerRenderElement<R>,
@@ -50,7 +48,6 @@ impl<R: Renderer> std::fmt::Debug for CustomRenderElements<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Home(_) | Self::HomeClip(_) => f.write_str("ConsoleHome"),
-            Self::LoginShade(_) => f.write_str("LoginShade"),
             Self::Cover(_) => f.write_str("GameLaunchCover"),
             Self::Pointer(arg0) => f.debug_tuple("Pointer").field(arg0).finish(),
             Self::Surface(arg0) => f.debug_tuple("Surface").field(arg0).finish(),

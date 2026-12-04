@@ -42,8 +42,7 @@ def main():
         theme.read([dest / "theme.conf", dest / "theme.conf.user"])
         enabled = theme.getboolean("General", "StartupIntroEnabled", fallback=False)
         installed = (dest / "StartupIntro.qml").is_file() and (dest / "intro-background.png").is_file()
-        print("fade-and-skip-welcome" if installed and enabled else "fade")
-        return 0
+        return 0 if installed and enabled else 1
 
     def run(*command):
         if args.dry_run:

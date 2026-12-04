@@ -10,7 +10,6 @@ use smithay::{
         renderer::{
             element::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::{SolidColorBuffer, SolidColorRenderElement},
                 utils::CropRenderElement,
                 Kind, Wrap,
             },
@@ -49,7 +48,6 @@ impl Revision {
 #[derive(Debug, Default)]
 pub(super) struct Scene {
     background: Option<Layer>,
-    login_shade: SolidColorBuffer,
     welcome_word: Option<Layer>,
     welcome_word_bounds: (f64, f64),
     welcome_particles: Vec<Option<Layer>>,
@@ -429,15 +427,6 @@ impl Scene {
         let scale = output.scale;
         let whole = output.band(0.0, layout.height);
         let mut elements = Vec::with_capacity(5);
-        let shade = home.intro.login_shade(now);
-        if home.visible && shade > 0. {
-            let logical_width = (f64::from(size.0) / scale).ceil() as i32;
-            let logical_height = (f64::from(size.1) / scale).ceil() as i32;
-            self.login_shade.update((logical_width, logical_height), crate::drawing::CLEAR_COLOR);
-            elements.push(CustomRenderElements::LoginShade(SolidColorRenderElement::from_buffer(
-                &self.login_shade, (0, 0), scale, shade, Kind::Unspecified,
-            )));
-        }
         if let Some((notice, alpha)) = home.status.capture_at(now) {
             use super::CaptureNotice;
             let x = (DESIGN_WIDTH - CaptureNotice::WIDTH) / 2.0;
@@ -1210,7 +1199,6 @@ mod tests {
         home.intro.started = Some(first);
         home.intro.done = false;
         home.intro.greeter_entrance = true;
-        home.intro.login_fade = true;
         let mut scene = Scene::default();
         let mut renderer = PixmanRenderer::new().unwrap();
         let mut at = |millis| {
@@ -1221,17 +1209,16 @@ mod tests {
         };
 
         let starting = at(0);
-        assert_eq!(starting.len(), 2);
-        assert!(matches!(starting[0], CustomRenderElements::LoginShade(_)));
-
-        let wallpaper_only = at(390);
+        assert_eq!(starting.len(), 1);
+        assert!(matches!(starting[0], CustomRenderElements::Home(_)));
+        let wallpaper_only = at(60);
         assert_eq!(wallpaper_only.len(), 1);
-        assert_eq!(starting[1].id(), wallpaper_only[0].id());
+        assert_eq!(starting[0].id(), wallpaper_only[0].id());
 
         let carousel = at(700);
         assert!(carousel.len() > 1);
         assert_eq!(carousel.last().unwrap().id(), wallpaper_only[0].id());
-        let with_cards = at(1920);
+        let with_cards = at(2600);
         assert!(with_cards.len() > carousel.len());
         assert_eq!(with_cards.last().unwrap().id(), wallpaper_only[0].id());
     }

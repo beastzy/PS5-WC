@@ -27,7 +27,7 @@ Rectangle {
     property Item entryField: password
     property bool keyboardSubmitted: false
     property bool loginComplete: false
-    property real loginShade: 0
+    property real loginUiOpacity: busy || loginComplete ? 0 : 1
     property string requestedManager: ""
     property bool changingManager: false
     property string managerMessage: ""
@@ -113,16 +113,6 @@ Rectangle {
         if (!keyboardSubmitted) cue("select")
         busy = true
         error = ""
-        if (/^PS5-WC( Beta)?( \(Wayland\))?$/.test(sessions.currentText)) {
-            loginRecovery.stop()
-            loginFade.start()
-        } else {
-            sendLogin()
-        }
-    }
-
-    function sendLogin() {
-        const name = loginName || manual.text.trim()
         sddm.login(name, password.text, sessions.currentIndex)
         password.clear()
     }
@@ -268,29 +258,15 @@ Rectangle {
         function onAction(name) { root.controllerAction(name) }
         function onManagerFinished(success) { root.managerFinished(success) }
     }
-    NumberAnimation {
-        id: loginFade
-        target: root
-        property: "loginShade"
-        to: 1
-        duration: 180
-        easing.type: Easing.InOutSine
-        onFinished: root.sendLogin()
-    }
-    NumberAnimation {
-        id: loginRecovery
-        target: root
-        property: "loginShade"
-        to: 0
-        duration: 180
-        easing.type: Easing.OutCubic
+    Behavior on loginUiOpacity {
+        NumberAnimation { duration: 150; easing.type: Easing.InOutSine }
     }
     Connections {
         target: root.Window.window
         function onActiveChanged() {
             if (root.Window.window.active && root.loginComplete) {
                 root.loginComplete = false
-                root.loginShade = 0
+                picker.forceActiveFocus()
             }
         }
     }
@@ -304,7 +280,6 @@ Rectangle {
             root.back(false)
         }
         function onLoginFailed() {
-            if (root.loginShade > 0) loginRecovery.restart()
             root.cue("dialog")
             root.busy = false
             root.error = qsTr("Sign-in failed. Try again.")
@@ -357,14 +332,14 @@ Rectangle {
         font.weight: Font.Light
         color: "#f4f4f6"
         visible: root.profilesReady && opacity > 0
-        opacity: startup.headingOpacity * root.skipFade
+        opacity: startup.headingOpacity * root.skipFade * root.loginUiOpacity
     }
     Item {
         id: profileContent
         anchors.fill: parent
-        visible: root.profilesReady && opacity > 0
-        enabled: visible && !startup.showing
-        opacity: startup.profileOpacity * root.skipFade
+        visible: root.profilesReady && startup.profileOpacity * root.skipFade > 0
+        enabled: visible && !startup.showing && !root.busy && !root.loginComplete
+        opacity: startup.profileOpacity * root.skipFade * root.loginUiOpacity
         NumberAnimation {
             id: profilesFade
             target: root
@@ -806,12 +781,6 @@ Rectangle {
                 }
             }
         }
-    }
-    Rectangle {
-        anchors.fill: parent
-        color: "black"
-        opacity: root.loginShade
-        visible: opacity > 0
     }
     StartupIntro {
         id: startup
