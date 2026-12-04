@@ -71,7 +71,10 @@ active SDDM seat. For `--skip-deps`, provide the Qt 6 QML development tools,
 SDL3 and libsndfile development files, pkg-config, and a C++17 compiler.
 
 The SDDM theme plays background music and navigation sounds while the
-greeter is active. It uses the audio device available to the login seat.
+greeter is active. When its own PulseAudio-compatible sound server is
+available, the greeter resets its output and playback stream to 100%.
+The Wayland greeter starts PipeWire during loading to reduce the delay
+before the music starts after logout.
 Set `AudioEnabled=false` in the theme’s `theme.conf.user` to mute it.
 The SDDM theme plays the Welcome animation once per boot before revealing
 the profile picker. Signing out brings the picker back immediately.

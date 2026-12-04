@@ -1,0 +1,5 @@
+#!/bin/sh
+# Wake the login account's sound server while SDDM is loading its theme.
+if [ "${XDG_SESSION_CLASS:-}" = greeter ]; then
+    systemctl --user start --no-block pipewire-pulse.service >/dev/null 2>&1 || :
+fi

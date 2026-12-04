@@ -106,7 +106,7 @@ install_dependencies() {
                 set --
                 if [ "$theme" = yes ]; then set -- sddm qt6-declarative qt6-svg qt6-imageformats; fi
                 if "$theme_only"; then
-                    run sudo pacman -S --needed --noconfirm base-devel python sdl3 libsndfile "$@"
+                    run sudo pacman -S --needed --noconfirm base-devel python sdl3 libsndfile libpulse "$@"
                     return
                 fi
                 run sudo pacman -S --needed --noconfirm base-devel curl ca-certificates \
@@ -131,7 +131,7 @@ install_dependencies() {
                 fi
                 run sudo apt-get update
                 if "$theme_only"; then
-                    run sudo apt-get install -y build-essential pkg-config python3 libsdl3-dev libsndfile1-dev "$@" ||
+                    run sudo apt-get install -y build-essential pkg-config python3 libsdl3-dev libsndfile1-dev pulseaudio-utils "$@" ||
                         die 'APT could not install SDDM or a theme dependency. Check the APT error above.'
                     return
                 fi
@@ -156,7 +156,7 @@ install_dependencies() {
                     fi
                 fi
                 if "$theme_only"; then
-                    run sudo dnf install -y pkgconf-pkg-config python3 SDL3-devel libsndfile-devel "$@"
+                    run sudo dnf install -y pkgconf-pkg-config python3 SDL3-devel libsndfile-devel pulseaudio-utils "$@"
                     return
                 fi
                 run sudo dnf install -y gcc pkgconf-pkg-config curl ca-certificates \

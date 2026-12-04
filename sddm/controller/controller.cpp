@@ -7,6 +7,7 @@
 #include <QLockFile>
 #include <QProcess>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 #include <QQmlExtensionPlugin>
@@ -118,7 +119,7 @@ public:
         if (startupPlaying)
             bootClock.start();
         closeTrack();
-        if (active)
+        if (active && !mixerProcess)
             timer.start(1);
         emit startupPlayingChanged();
     }
@@ -129,6 +130,17 @@ public:
         active = enabled;
         attempts = 0;
         if (active) {
+            const auto driver = qEnvironmentVariable("SDL_AUDIO_DRIVER", qEnvironmentVariable("SDL_AUDIODRIVER"));
+            const auto runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+            const auto server = qEnvironmentVariable("PULSE_SERVER");
+            normalizeMixer = qgetenv("XDG_SESSION_CLASS") == "greeter"
+                && !runtime.isEmpty() && (driver.isEmpty() || driver == "pulseaudio")
+                && (server.isEmpty() || server == "unix:" + runtime + "/pulse/native")
+                && !QStandardPaths::findExecutable(QStringLiteral("pactl")).isEmpty()
+                && !QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty();
+            preferPulse = false;
+            outputPrepared = false;
+            effectsReady = false;
             qGuiApp->installEventFilter(this);
             timer.start(1);
         } else {
@@ -225,29 +237,64 @@ private:
         return result;
     }
 
-    bool connectDevice() {
-        if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
-            return false;
-        ownsAudio = true;
-        device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
-        if (device || SDL_getenv("SDL_AUDIO_DRIVER"))
-            return device != 0;
+    void prepareMixer(bool stream) {
+        timer.stop();
+        auto *process = new QProcess(this);
+        mixerProcess = process;
+        QStringList arguments{directory.resolved(QUrl("prepare.py")).toLocalFile()};
+        if (stream)
+            arguments.append(QString::number(getpid()));
+        auto done = [this, process, stream](bool success) {
+            if (mixerProcess != process)
+                return;
+            mixerProcess = nullptr;
+            process->deleteLater();
+            if (!stream)
+                preferPulse = success;
+            if (active)
+                timer.start(1);
+        };
+        connect(process, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                done(false);
+        });
+        connect(process, &QProcess::finished, this, [done](int code, QProcess::ExitStatus status) {
+            done(status == QProcess::NormalExit && code == 0);
+        });
+        process->start(QStringLiteral("python3"), arguments);
+    }
 
-        // A greeter may have direct seat access to ALSA before a user audio server exists.
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        ownsAudio = false;
-        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "alsa");
+    bool openDriver(const char *driver = nullptr) {
+        if (driver)
+            SDL_SetHint(SDL_HINT_AUDIO_DRIVER, driver);
+        else
+            SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
             return false;
-        ownsAudio = true;
         device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
+        if (!device)
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return device != 0;
     }
 
-    bool start() {
-        if (!connectDevice())
-            return false;
-        applyVolume();
+    bool connectDevice() {
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_NAME, "PS5-WC Login");
+        // Use the same per-user server for playback and volume commands.
+        if (preferPulse) {
+            qputenv("PULSE_SERVER", "unix:" + qgetenv("XDG_RUNTIME_DIR") + "/pulse/native");
+            if (openDriver("pulseaudio"))
+                return true;
+        }
+        if (SDL_getenv("SDL_AUDIO_DRIVER") || SDL_getenv("SDL_AUDIODRIVER"))
+            return openDriver();
+        // A configured sound server can still be starting or absent entirely
+        // on a minimal system. ALSA is available on some such greeter seats.
+        if (normalizeMixer)
+            return openDriver("alsa") || openDriver();
+        return openDriver() || openDriver("alsa");
+    }
+
+    void loadEffects() {
         for (auto &effect : effects) {
             const auto filename = QByteArray(effect.name) + ".mp3";
             SF_INFO cueInfo{};
@@ -275,7 +322,6 @@ private:
             }
             sf_close(file);
         }
-        return true;
     }
 
     bool openTrack() {
@@ -299,11 +345,28 @@ private:
     }
 
     void pump() {
-        if (!device && !start()) {
-            close();
-            if (++attempts < 8)
-                timer.start(400);
+        if (mixerProcess)
             return;
+        if (!device) {
+            if (normalizeMixer && !outputPrepared) {
+                outputPrepared = true;
+                prepareMixer(false);
+                return;
+            }
+            if (!connectDevice()) {
+                if (++attempts < 20)
+                    timer.start(attempts < 8 ? 100 : 350);
+                else {
+                    timer.stop();
+                    qWarning("PS5-WC login audio: %s", SDL_GetError());
+                }
+                return;
+            }
+            applyVolume();
+            if (normalizeMixer && QByteArray(SDL_GetCurrentAudioDriver()) == "pulseaudio") {
+                prepareMixer(true);
+                return;
+            }
         }
         if (!music) {
             if (!openTrack()) {
@@ -329,6 +392,10 @@ private:
                 break;
             queued += bytes;
         }
+        if (!effectsReady) {
+            effectsReady = true;
+            loadEffects();
+        }
     }
 
     void closeTrack() {
@@ -345,6 +412,12 @@ private:
 
     void close() {
         timer.stop();
+        if (mixerProcess) {
+            mixerProcess->disconnect(this);
+            mixerProcess->kill();
+            mixerProcess->deleteLater();
+            mixerProcess = nullptr;
+        }
         for (auto &effect : effects) {
             SDL_DestroyAudioStream(effect.stream);
             effect.stream = nullptr;
@@ -353,16 +426,14 @@ private:
         if (device) {
             SDL_CloseAudioDevice(device);
             device = 0;
-        }
-        if (ownsAudio) {
             SDL_QuitSubSystem(SDL_INIT_AUDIO);
-            ownsAudio = false;
         }
     }
 
     QUrl directory;
     QElapsedTimer bootClock;
     QTimer timer;
+    QProcess *mixerProcess = nullptr;
     SDL_AudioDeviceID device = 0;
     SDL_AudioStream *music = nullptr;
     SNDFILE *track = nullptr;
@@ -373,7 +444,10 @@ private:
     int attempts = 0;
     bool startupPlaying = false;
     bool active = false;
-    bool ownsAudio = false;
+    bool normalizeMixer = false;
+    bool preferPulse = false;
+    bool outputPrepared = false;
+    bool effectsReady = false;
 };
 
 static bool claimBootWelcome(const QDir &home, const QByteArray &bootId) {
