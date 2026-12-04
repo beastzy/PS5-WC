@@ -205,6 +205,9 @@ install_theme() {
     run "$root/bin/ps5-wc-greeter-switch" install
     if "$wayland_greeter"; then
         run "$root/bin/ps5-wc-sddm-theme" enable-wayland
+    elif [ -n "${PS5_WC_UPDATE_SOCKET:-}" ]; then
+        # Existing releases already pass this when installing from Settings.
+        run "$root/bin/ps5-wc-sddm-theme" migrate-wayland
     fi
 }
 

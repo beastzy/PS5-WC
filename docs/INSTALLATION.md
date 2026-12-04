@@ -92,10 +92,12 @@ GNOME or PS5-WC starts. The login manager still owns authentication and
 starts the selected session normally. This setting takes effect the next
 time SDDM starts.
 
-The setting is opt-in because display handoff depends on the GPU and
-driver. Run `./bin/ps5-wc-sddm-theme disable-wayland` from the installed
-checkout to restore the previous display server setting. The installer
-preserves existing SDDM display server configurations.
+Beta updates from **Settings → System → Updates** enable this handoff
+for the active PS5-WC SDDM theme when labwc and the Qt 6 Wayland platform
+plugin are available and SDDM uses its default X11 configuration. Existing
+display server overrides are respected. Run `./bin/ps5-wc-sddm-theme disable-wayland`
+from the installed checkout to restore the prior setting and keep it on
+future updates.
 
 ### Switch between GDM and SDDM
 
