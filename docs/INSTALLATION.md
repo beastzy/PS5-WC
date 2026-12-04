@@ -94,6 +94,7 @@ seat0. Restart still follows the system's usual power permissions.
 
 Re-run the beta installer if you add a second manager later. The GDM
 button requires GNOME Shell 45–51 and a supported greeter dconf profile.
+The switch supports both fixed greeter accounts and GDM accounts allocated when the login screen starts.
 Uninstalling removes the controls and keeps the currently configured
 login manager.
 

@@ -1,8 +1,10 @@
 #!/usr/bin/python3 -I
 """Select the next boot's login manager after administrator approval."""
 import fcntl
+import grp
 import os
 import pwd
+import re
 import socket
 import struct
 import subprocess
@@ -111,21 +113,31 @@ def run_loginctl(*args):
                           text=True, capture_output=True).stdout
 
 
+def greeter_identity(uid):
+    account = pwd.getpwuid(uid)
+    if account.pw_name in GREETERS:
+        return GREETERS[account.pw_name]
+    if re.fullmatch(r"gdm-greeter(?:-[1-9][0-9]*)?", account.pw_name):
+        if grp.getgrgid(account.pw_gid).gr_name in ("gdm", "Debian-gdm"):
+            return "gdm", "gdm-launch-environment"
+    return None
+
+
 def active_greeter(uid):
-    account = pwd.getpwuid(uid).pw_name
-    if account not in GREETERS:
+    identity = greeter_identity(uid)
+    if identity is None:
         return False
-    _, service = GREETERS[account]
+    _, service = identity
     for line in run_loginctl("list-sessions", "--no-legend", "--no-pager").splitlines():
         fields = line.split()
         if len(fields) < 2 or fields[1] != str(uid):
             continue
         # Read individually named properties, independent of column order in
         # list-sessions, which differs across supported systemd releases.
-        session = run_loginctl("show-session", "--no-pager", "-p", "Class", "-p", "Service",
+        session = run_loginctl("show-session", "--no-pager", "-p", "User", "-p", "Class", "-p", "Service",
                                "-p", "Remote", "-p", "Active", "-p", "Seat", "--", fields[0])
         values = dict(line.split("=", 1) for line in session.splitlines() if "=" in line)
-        if (values.get("Class") == "greeter" and values.get("Service") == service
+        if (values.get("User") == str(uid) and values.get("Class") == "greeter" and values.get("Service") == service
                 and values.get("Remote") == "no" and values.get("Active") == "yes"
                 and values.get("Seat") == "seat0"):
             return True
@@ -136,12 +148,12 @@ def serve(connection):
     connection.settimeout(4)
     _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     try:
-        if not active_greeter(uid):
-            raise ValueError("Switching is available only at the active local login screen.")
         with connection.makefile("rb") as stream:
             target = stream.readline(16)
         if target not in (b"GDM\n", b"SDDM\n"):
             raise ValueError("Invalid login manager.")
+        if not active_greeter(uid):
+            raise ValueError("Switching is available only at the active local login screen.")
         switch_as_root(target.decode("ascii").strip())
         connection.sendall(b"OK\n")
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
@@ -150,10 +162,10 @@ def serve(connection):
 
 
 def request(label):
-    account = pwd.getpwuid(os.getuid()).pw_name
-    if account not in GREETERS:
+    identity = greeter_identity(os.getuid())
+    if identity is None:
         raise ValueError("Use Change Login Manager at the login screen.")
-    greeter, _ = GREETERS[account]
+    greeter, _ = identity
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(10)
         connection.connect(f"/run/ps5-wc-login-manager-{greeter}.sock")

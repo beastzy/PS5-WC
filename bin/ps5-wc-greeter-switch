@@ -3,6 +3,7 @@
 import argparse
 import ast
 import configparser
+import grp
 import os
 from pathlib import Path
 import pwd
@@ -35,6 +36,22 @@ def account_exists(name):
         return True
     except KeyError:
         return False
+
+
+def gdm_socket_permissions():
+    # Modern GDM allocates its UID when the greeter starts. The dedicated GDM
+    # group exists at boot, when the socket is created.
+    for group in ("gdm", "Debian-gdm"):
+        try:
+            grp.getgrnam(group)
+        except KeyError:
+            continue
+        return "root", group, "0660"
+
+    for user in ("Debian-gdm", "gdm"):
+        if account_exists(user):
+            return user, "root", "0600"
+    return None
 
 
 def main():
@@ -80,9 +97,9 @@ def main():
     if check.returncode:
         print(f"Greeter switch unavailable: {check.stderr.strip()}")
         return
-    gdm_user = next((name for name in ("Debian-gdm", "gdm") if account_exists(name)), None)
-    if not gdm_user or not account_exists("sddm"):
-        print("Greeter switch requires the system accounts for GDM and SDDM.")
+    gdm_socket = gdm_socket_permissions()
+    if gdm_socket is None or not account_exists("sddm"):
+        print("Greeter switch requires the GDM greeter group or account and the SDDM account.")
         return
 
     with tempfile.TemporaryDirectory(prefix="ps5wc-greeter-switch-") as temporary:
@@ -92,18 +109,20 @@ def main():
         install(marker, OWNER)
         install(DATA / HELPER_NAME, HELPER, "755")
         template = (DATA / "ps5-wc-login-manager.socket.in").read_text()
-        for greeter, user in (("gdm", gdm_user), ("sddm", "sddm")):
+        for greeter, (user, group, mode) in (("gdm", gdm_socket), ("sddm", ("sddm", "root", "0600"))):
             install(DATA / SERVICE, UNIT_DIR / SERVICES[greeter])
             path = tmp / SOCKETS[greeter]
-            path.write_text(template.replace("@GREETER@", greeter).replace("@USER@", user))
+            path.write_text(template.replace("@GREETER@", greeter).replace("@USER@", user)
+                            .replace("@GROUP@", group).replace("@MODE@", mode))
             install(path, UNIT_DIR / path.name)
-        if install_gdm_ui(tmp, gdm_user, install) == SYSTEM_DCONF:
+        if install_gdm_ui(tmp, install) == SYSTEM_DCONF:
             run("dconf", "update")
         run("systemctl", "daemon-reload")
-        run("systemctl", "enable", "--now", *SOCKETS.values())
+        run("systemctl", "enable", *SOCKETS.values())
+        run("systemctl", "restart", *SOCKETS.values())
 
 
-def install_gdm_ui(tmp, user, install):
+def install_gdm_ui(tmp, install):
     shell = shutil.which("gnome-shell")
     if not shell:
         return None
@@ -114,7 +133,7 @@ def install_gdm_ui(tmp, user, install):
         print("The GDM button requires GNOME Shell 45–51.")
         return None
 
-    if user == "Debian-gdm" and DEBIAN_DCONF.is_dir():
+    if DEBIAN_DCONF.is_dir():
         directory = DEBIAN_DCONF
     else:
         profile = next((path for path in (Path("/etc/dconf/profile/gdm"), Path("/usr/share/dconf/profile/gdm"))
