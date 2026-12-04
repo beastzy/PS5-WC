@@ -18,6 +18,7 @@ sudo() {
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 theme=auto
 theme_only=false
+wayland_greeter=false
 skip_deps=false
 dry_run=false
 profile=--release
@@ -30,6 +31,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --sddm-theme) theme=yes ;;
         --sddm-theme-only) theme_only=true ;;
+        --sddm-wayland) wayland_greeter=true ;;
         # Earlier beta updaters may still pass this option during the migration.
         --boot-intro) : ;;
         --no-sddm-theme) theme=no ;;
@@ -42,7 +44,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --help|-h)
-            printf '%s\n' 'Usage: ./install.sh [--skip-deps] [--debug] [--dry-run] [--session-id ID] [--sddm-theme | --no-sddm-theme | --sddm-theme-only]'
+            printf '%s\n' 'Usage: ./install.sh [--skip-deps] [--debug] [--dry-run] [--session-id ID] [--sddm-theme | --no-sddm-theme | --sddm-theme-only] [--sddm-wayland]'
             exit 0
             ;;
         *) die "Unknown option: $1" ;;
@@ -73,6 +75,12 @@ run() {
 
 if "$theme_only"; then
     [ "$theme" != no ] || die 'Choose either --sddm-theme-only or --no-sddm-theme.'
+    theme=yes
+fi
+
+if "$wayland_greeter"; then
+    [ "$theme" != no ] || die 'Choose either --sddm-wayland or --no-sddm-theme.'
+    [ -x /usr/bin/labwc ] || die 'Install labwc from your distribution to use the Wayland greeter.'
     theme=yes
 fi
 
@@ -192,9 +200,16 @@ if [ "$theme" = yes ] && ! "$dry_run" && ! command -v sddm-greeter-qt6 >/dev/nul
     die 'The login theme requires the Qt 6 SDDM greeter (SDDM 0.21+). Install it, or use --no-sddm-theme.'
 fi
 
-if "$theme_only"; then
+install_theme() {
     run "$root/bin/ps5-wc-sddm-theme" install
     run "$root/bin/ps5-wc-greeter-switch" install
+    if "$wayland_greeter"; then
+        run "$root/bin/ps5-wc-sddm-theme" enable-wayland
+    fi
+}
+
+if "$theme_only"; then
+    install_theme
     run "$root/install-session" --clean-switch-sessions
     if "$dry_run"; then
         "$root/bin/ps5-wc-boot" uninstall --dry-run
@@ -246,8 +261,7 @@ set --
 if [ -n "$session_id" ]; then set -- --session-id "$session_id"; fi
 run "$root/install-session" "$@"
 if [ "$theme" = yes ]; then
-    run "$root/bin/ps5-wc-sddm-theme" install
-    run "$root/bin/ps5-wc-greeter-switch" install
+    install_theme
 fi
 rule=70-ps5-wc-cyclone.rules
 if ! cmp -s "$root/data/udev/$rule" "/etc/udev/rules.d/$rule"; then

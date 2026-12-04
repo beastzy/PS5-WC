@@ -10,7 +10,9 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "uninstall", "session-handoff"))
+    parser.add_argument("action", choices=(
+        "install", "uninstall", "session-handoff", "enable-wayland", "disable-wayland",
+    ))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -34,6 +36,12 @@ def main():
     dest = directory / "ps5-wc"
     marker = dest / ".ps5-wc-install"
     settings = owner + "\n[Theme]\nCurrent=ps5-wc\n"
+    wayland_dropin = dropin.with_name("zz-ps5-wc-wayland.conf")
+    labwc_config = dest / "labwc"
+    wayland_settings = (
+        owner + "\n[General]\nDisplayServer=wayland\n"
+        + f"\n[Wayland]\nCompositorCommand=/usr/bin/labwc -C {labwc_config}\n"
+    )
 
     if args.action == "session-handoff":
         if config.get("Theme", "Current", fallback="") != "ps5-wc" or not (dest / "Main.qml").is_file():
@@ -50,6 +58,43 @@ def main():
         else:
             sudo = ["sudo", "-A"] if os.environ.get("PS5_WC_UPDATE_SOCKET") else ["sudo"]
             subprocess.run([*sudo, *command], check=True)
+
+    if args.action in ("enable-wayland", "disable-wayland", "uninstall"):
+        wayland_owned = (
+            not wayland_dropin.is_symlink()
+            and wayland_dropin.is_file()
+            and wayland_dropin.read_text() == wayland_settings
+        )
+        if args.action != "uninstall" and (wayland_dropin.exists() or wayland_dropin.is_symlink()):
+            if not wayland_owned:
+                parser.exit(1, f"Another configuration owns {wayland_dropin}.\n")
+        if args.action in ("disable-wayland", "uninstall") and wayland_owned:
+            run("rm", "-f", "--", wayland_dropin)
+        if args.action == "disable-wayland":
+            return
+        if args.action == "enable-wayland":
+            if not os.access("/usr/bin/labwc", os.X_OK):
+                parser.exit(1, "The Wayland greeter requires labwc from your distribution.\n")
+            if any(c.isspace() or c in '\"' for c in str(labwc_config)):
+                parser.exit(1, "The SDDM theme path must be usable as a compositor argument.\n")
+            if not args.dry_run and (
+                    config.get("Theme", "Current", fallback="") != "ps5-wc"
+                    or not (labwc_config / "rc.xml").is_file()
+                    or not marker.is_file()
+                    or marker.read_text().splitlines()[:1] != [owner]):
+                parser.exit(1, "Install the PS5-WC SDDM theme before enabling Wayland.\n")
+            if not wayland_owned:
+                local = configparser.ConfigParser(strict=False, interpolation=None)
+                local_files = sorted(dropin.parent.glob("*.conf"))
+                local.read([*local_files, "/etc/sddm.conf"])
+                if (local.has_option("General", "DisplayServer")
+                        or local.has_option("Wayland", "CompositorCommand")):
+                    parser.exit(1, "SDDM already has a local display server configuration.\n")
+                with tempfile.TemporaryDirectory() as tmp:
+                    conf = Path(tmp) / "wayland.conf"
+                    conf.write_text(wayland_settings)
+                    run("install", "-Dm644", "--", conf, wayland_dropin)
+            return
 
     install = args.action == "install"
     if dropin.is_symlink() or (dropin.exists() and dropin.read_text() != settings):

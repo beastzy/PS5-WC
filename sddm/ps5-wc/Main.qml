@@ -27,6 +27,8 @@ Rectangle {
     property Item entryField: password
     property bool keyboardSubmitted: false
     property bool loginComplete: false
+    readonly property bool waylandGreeter: Qt.platform.pluginName === "wayland"
+    property bool handoffCloseAllowed: false
     property real loginUiOpacity: busy || loginComplete ? 0 : 1
     property string requestedManager: ""
     property bool changingManager: false
@@ -263,11 +265,28 @@ Rectangle {
     }
     Connections {
         target: root.Window.window
+        function onClosing(event) {
+            // SDDM closes its greeter as soon as authentication succeeds.
+            // Keep the Wayland surface mapped until the seat switches so the
+            // display can retain the backdrop while the desktop initializes.
+            if (root.waylandGreeter && !root.handoffCloseAllowed)
+                event.accepted = false
+        }
         function onActiveChanged() {
             if (root.Window.window.active && root.loginComplete) {
                 root.loginComplete = false
                 picker.forceActiveFocus()
             }
+        }
+    }
+    Timer {
+        // A reused session may not start a new helper and schedule greeter
+        // termination. Let SDDM close the retained window in that case too.
+        interval: 8000
+        running: root.waylandGreeter && root.loginComplete
+        onTriggered: {
+            root.handoffCloseAllowed = true
+            root.Window.window.close()
         }
     }
     Connections {

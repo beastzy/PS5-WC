@@ -83,6 +83,20 @@ when another login path is used. Updating removes the
 retired PS5-WC boot intro and restores the previous boot theme when this
 checkout installed it.
 
+### Wayland greeter handoff
+
+Use `./install.sh --sddm-theme-only --sddm-wayland` with labwc installed
+to run the SDDM theme on Wayland. The greeter keeps its wallpaper surface
+mapped after authentication so the display can retain that frame while
+GNOME or PS5-WC starts. The login manager still owns authentication and
+starts the selected session normally. This setting takes effect the next
+time SDDM starts.
+
+The setting is opt-in because display handoff depends on the GPU and
+driver. Run `./bin/ps5-wc-sddm-theme disable-wayland` from the installed
+checkout to restore the previous display server setting. The installer
+preserves existing SDDM display server configurations.
+
 ### Switch between GDM and SDDM
 
 On systemd installations with both managers present, the beta installer
