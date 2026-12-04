@@ -113,7 +113,7 @@ Rectangle {
         if (!keyboardSubmitted) cue("select")
         busy = true
         error = ""
-        if (/^PS5-WC Beta( \(Wayland\))?$/.test(sessions.currentText)) {
+        if (/^PS5-WC( Beta)?( \(Wayland\))?$/.test(sessions.currentText)) {
             loginRecovery.stop()
             loginFade.start()
         } else {

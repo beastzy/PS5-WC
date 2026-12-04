@@ -58,8 +58,7 @@ done
 
 [ "$(id -u)" -ne 0 ] || die 'Run ./install.sh as your regular user. It uses sudo for system changes.'
 
-: "${session_id:=ps5-wc-beta}"
-"$root/install-session" --session-id "$session_id" --print >/dev/null
+"$root/install-session" --session-id "${session_id:-ps5-wc}" --print >/dev/null
 
 run() {
     if "$dry_run"; then
@@ -106,7 +105,7 @@ install_dependencies() {
                     wayland libxkbcommon systemd-libs libdrm libdisplay-info mesa libglvnd libinput seatd \
                     libevdev pixman sdl3 libsndfile cairo pango glib2 gtk3 gdk-pixbuf2 librsvg \
                     xorg-xwayland python libpulse playerctl foot desktop-file-utils ffmpeg mpv git "$@" ||
-                    die 'APT could not install all dependencies. Check the error above. To install only the login theme, rerun with --sddm-theme-only.'
+                    die 'Pacman could not install all dependencies. Check the error above.'
                 return
                 ;;
             debian|ubuntu|linuxmint|pop)
@@ -115,9 +114,11 @@ install_dependencies() {
                     if [ "$ID" = debian ] && [ "${VERSION_ID:-}" = 12 ]; then
                         die 'Debian 12 ships Qt 5 SDDM. The PS5-WC theme requires the Qt 6 greeter and SDL3 provided by Debian 13 or later.'
                     fi
-                    set -- sddm qt6-base-dev qt6-declarative-dev qml6-module-qtquick \
+                    # Debian's recommended Breeze theme pulls in Plasma Workspace.
+                    set -- --no-install-recommends sddm libpam-systemd libgl1-mesa-dri \
+                        qt6-base-dev qt6-declarative-dev qml6-module-qtquick \
                         qml6-module-qtquick-controls qml6-module-qtquick-templates \
-                        qml6-module-qtquick-window qml6-module-qtqml-workerscript libqt6svg6 \
+                        qml6-module-qtquick-window qml6-module-qtqml-workerscript qt6-svg-plugins \
                         qt6-image-formats-plugins
                 fi
                 run sudo apt-get update
@@ -137,7 +138,15 @@ install_dependencies() {
                 ;;
             fedora|nobara)
                 set --
-                if [ "$theme" = yes ]; then set -- sddm gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg qt6-qtimageformats; fi
+                if [ "$theme" = yes ]; then
+                    set -- --setopt=install_weak_deps=False sddm gcc-c++ qt6-qtbase-devel \
+                        qt6-qtdeclarative-devel qt6-qtsvg qt6-qtimageformats
+                    # Fedora splits out the greeter's display server. Reuse an
+                    # installed backend, or use Xorg without another desktop session.
+                    if ! rpm -q --whatprovides sddm-greeter-displayserver >/dev/null 2>&1; then
+                        set -- "$@" sddm-x11
+                    fi
+                fi
                 if "$theme_only"; then
                     run sudo dnf install -y pkgconf-pkg-config python3 SDL3-devel libsndfile-devel "$@"
                     return
@@ -186,6 +195,7 @@ fi
 if "$theme_only"; then
     run "$root/bin/ps5-wc-sddm-theme" install
     run "$root/bin/ps5-wc-greeter-switch" install
+    run "$root/install-session" --clean-switch-sessions
     if "$dry_run"; then
         "$root/bin/ps5-wc-boot" uninstall --dry-run
     else
@@ -232,7 +242,9 @@ if ! "$dry_run"; then
     trap - 0
 fi
 progress 90
-run "$root/install-session" --session-id "$session_id"
+set --
+if [ -n "$session_id" ]; then set -- --session-id "$session_id"; fi
+run "$root/install-session" "$@"
 if [ "$theme" = yes ]; then
     run "$root/bin/ps5-wc-sddm-theme" install
     run "$root/bin/ps5-wc-greeter-switch" install
@@ -260,7 +272,7 @@ progress 98
 run "$root/bin/ps5-wc-updates" configure
 
 if ! "$dry_run"; then
-    printf '\nSign out and select PS5-WC Beta in your session picker.\n'
+    printf '\nSign out and select PS5-WC in your session picker.\n'
     if [ "$theme" = yes ]; then
         printf 'The theme appears when SDDM is the active login manager. See docs/INSTALLATION.md for Debian setup.\n'
     fi

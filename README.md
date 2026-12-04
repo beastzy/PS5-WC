@@ -56,8 +56,8 @@ cd PS5-WC-beta
 ./install.sh
 ```
 
-The beta installer sets up dependencies, builds PS5-WC, and adds **PS5-WC Beta** to
-GDM and SDDM. Sign out and choose it in your login manager. Run
+The beta installer sets up dependencies, builds PS5-WC, and registers one **PS5-WC**
+session for the checkout. Sign out and choose it in GDM or SDDM. Run
 `./install.sh --dry-run` to preview the installation steps.
 
 See [Installation and updates](docs/INSTALLATION.md) for supported

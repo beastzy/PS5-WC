@@ -29,7 +29,7 @@ if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
 fi
 for entry do
     [ -f "$entry" ] && [ ! -L "$entry" ] || continue
-    grep -Fxq 'Name=PS5-WC Beta' "$entry" || continue
+    grep -Fxq -e 'Name=PS5-WC' -e 'Name=PS5-WC Beta' "$entry" || continue
     grep -Fxq -e "$launcher" -e "$legacy_launcher" -- "$entry" || continue
     if "$dry_run"; then
         printf 'Would remove session: %s\n' "$entry"
@@ -41,7 +41,7 @@ done
 
 rule=/etc/udev/rules.d/70-ps5-wc-cyclone.rules
 if [ -f "$root/state/installed-cyclone-rule" ] &&
-    ! grep -Fxl 'Name=PS5-WC' "$session_dir"/*.desktop >/dev/null 2>&1 &&
+    ! grep -Fxl -e 'Name=PS5-WC' -e 'Name=PS5-WC Beta' "$session_dir"/*.desktop >/dev/null 2>&1 &&
     cmp -s "$root/data/udev/70-ps5-wc-cyclone.rules" "$rule"; then
     if "$dry_run"; then
         printf 'Would remove GameSir access rule: %s\n' "$rule"
@@ -52,6 +52,7 @@ if [ -f "$root/state/installed-cyclone-rule" ] &&
 fi
 
 if "$dry_run"; then
+    "$root/install-session" --clean-switch-sessions --dry-run
     "$root/bin/ps5-wc-sddm-theme" uninstall --dry-run
     "$root/bin/ps5-wc-greeter-switch" uninstall --dry-run
     "$root/bin/ps5-wc-boot" uninstall --dry-run
@@ -59,6 +60,7 @@ if "$dry_run"; then
         printf 'Would remove update source: %s\n' "$root/state/update-source.json"
     fi
 else
+    "$root/install-session" --clean-switch-sessions
     "$root/bin/ps5-wc-sddm-theme" uninstall
     "$root/bin/ps5-wc-greeter-switch" uninstall
     "$root/bin/ps5-wc-boot" uninstall

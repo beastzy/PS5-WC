@@ -11,14 +11,14 @@ sudo() {
 }
 
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
-id=ps5-wc-beta
+id=
 if [ "${1:-}" = --session-id ]; then
-    [ "$#" -ge 2 ] || { printf 'Missing session ID.\n' >&2; exit 2; }
+    [ "$#" -ge 2 ] && [ -n "$2" ] || { printf 'Missing session ID.\n' >&2; exit 2; }
     id=$2
     shift 2
 fi
 case "$id" in
-    ''|*[!a-zA-Z0-9_-]*) printf 'Invalid session ID.\n' >&2; exit 2 ;;
+    *[!a-zA-Z0-9_-]*) printf 'Invalid session ID.\n' >&2; exit 2 ;;
 esac
 
 # Desktop Exec expands percent codes and interprets backslashes twice.
@@ -40,7 +40,7 @@ esac
 entry() {
     cat <<EOF
 [Desktop Entry]
-Name=PS5-WC Beta
+Name=PS5-WC
 Comment=Console-style Wayland compositor
 Exec=$launcher --session-picker
 Type=Application
@@ -51,7 +51,74 @@ if [ "${1:-}" = --print ] && [ "$#" -eq 1 ]; then
     entry
     exit 0
 fi
-[ "$#" -eq 0 ] || { printf 'Usage: %s [--session-id ID] [--print]\n' "$0" >&2; exit 2; }
+session_dir=${PS5_WC_SESSION_DIR:-/usr/share/wayland-sessions}
+exec_line="Exec=$launcher --session-picker"
+legacy_exec="Exec=\"$root/start\" --session-picker"
+
+privileged() {
+    if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
+}
+
+is_registered() {
+    [ -f "$1" ] && [ ! -L "$1" ] &&
+        grep -Fxq -e 'Name=PS5-WC' -e 'Name=PS5-WC Beta' -- "$1" &&
+        grep -Fxq 'Comment=Console-style Wayland compositor' -- "$1" &&
+        grep -Fxq -e "$exec_line" -e "$legacy_exec" -- "$1"
+}
+
+clean_switch_sessions() {
+    for directory do
+        for choice in '' GDM SDDM; do
+            old="$directory/ps5-wc-login-manager${choice:+-$choice}.desktop"
+            if [ -f "$old" ] && [ ! -L "$old" ] &&
+                grep -Fxq 'Comment=Switch between GDM and SDDM after signing in' -- "$old" &&
+                grep -Fxq -e "$exec_line --login-manager${choice:+ $choice}" \
+                    -e "$legacy_exec --login-manager${choice:+ $choice}" -- "$old"; then
+                if "$dry_run"; then
+                    printf 'Would remove obsolete login manager entry: %s\n' "$old"
+                else
+                    privileged rm -- "$old"
+                    printf 'Removed obsolete login manager entry: %s\n' "$old"
+                fi
+            fi
+        done
+    done
+}
+
+clean_only=false
+dry_run=false
+if [ "${1:-}" = --clean-switch-sessions ]; then
+    clean_only=true
+    shift
+    if [ "${1:-}" = --dry-run ]; then
+        dry_run=true
+        shift
+    fi
+fi
+[ "$#" -eq 0 ] || { printf 'Usage: %s [--session-id ID] [--print | --clean-switch-sessions [--dry-run]]\n' "$0" >&2; exit 2; }
+set -- "$session_dir"
+if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then set -- "$@" /usr/local/share/wayland-sessions; fi
+if "$clean_only"; then
+    clean_switch_sessions "$@"
+    exit 0
+fi
+
+destination="$session_dir/${id:-ps5-wc}.desktop"
+if [ -z "$id" ]; then
+    # Reuse the registered ID so the login manager keeps the user's session choice.
+    for directory do
+        for candidate in "$directory/console-de-wayland.desktop" "$directory/ps5-wc.desktop" "$directory"/*.desktop; do
+            if is_registered "$candidate"; then
+                destination=$candidate
+                break 2
+            fi
+        done
+    done
+fi
+if [ -L "$destination" ] || { [ -e "$destination" ] && ! is_registered "$destination"; }; then
+    printf 'Another installation owns %s. Choose its checkout or set a different session ID.\n' "$destination" >&2
+    exit 1
+fi
 
 "$root/start" --version
 if revision=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null); then
@@ -61,29 +128,23 @@ if revision=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null); then
     fi
 fi
 desktop=$(mktemp -d)
-trap 'rm -f -- "$desktop/$id.desktop"; rmdir -- "$desktop"' 0
-entry > "$desktop/$id.desktop"
+trap 'rm -f -- "$desktop/ps5-wc.desktop"; rmdir -- "$desktop"' 0
+entry > "$desktop/ps5-wc.desktop"
 if command -v desktop-file-validate >/dev/null 2>&1; then
-    desktop-file-validate "$desktop/$id.desktop"
+    desktop-file-validate "$desktop/ps5-wc.desktop"
 fi
-session_dir=${PS5_WC_SESSION_DIR:-/usr/share/wayland-sessions}
-install_entry() {
-    if [ "$(id -u)" = 0 ]; then
-        install -Dm644 -- "$desktop/$id.desktop" "$1"
-    else
-        sudo install -Dm644 -- "$desktop/$id.desktop" "$1"
-    fi
-    printf 'Registered PS5-WC in %s\n' "$1"
-}
 
-install_entry "$session_dir/$id.desktop"
-# Debian's SDDM also scans /usr/local. Refresh an old copy only when
-# it points to this same checkout.
-if [ -z "${PS5_WC_SESSION_DIR:-}" ]; then
-    legacy="/usr/local/share/wayland-sessions/$id.desktop"
-    if [ -f "$legacy" ] && [ ! -L "$legacy" ] &&
-        grep -Fxq 'Name=PS5-WC Beta' "$legacy" &&
-        grep -Fxq -- "Exec=\"$root/start\" --session-picker" "$legacy"; then
-        install_entry "$legacy"
-    fi
+if ! cmp -s "$desktop/ps5-wc.desktop" "$destination"; then
+    privileged install -Dm644 -- "$desktop/ps5-wc.desktop" "$destination"
+    printf 'Registered PS5-WC in %s\n' "$destination"
 fi
+
+for directory do
+    for candidate in "$directory"/*.desktop; do
+        if [ "$candidate" != "$destination" ] && is_registered "$candidate"; then
+            privileged rm -- "$candidate"
+            printf 'Removed duplicate PS5-WC entry: %s\n' "$candidate"
+        fi
+    done
+done
+clean_switch_sessions "$@"

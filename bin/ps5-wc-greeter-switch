@@ -102,21 +102,6 @@ def main():
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "--now", *SOCKETS.values())
 
-    # Migrate only entries that launch this checkout as a switch session.
-    roots = [Path(os.environ.get("PS5_WC_SESSION_DIR", "/usr/share/wayland-sessions"))]
-    if not os.environ.get("PS5_WC_SESSION_DIR"):
-        roots.append(Path("/usr/local/share/wayland-sessions"))
-    for directory in roots:
-        for suffix in ("", "-GDM", "-SDDM"):
-            path = directory / f"ps5-wc-login-manager{suffix}.desktop"
-            launchers = {f'Exec={ROOT}/start', f'Exec="{ROOT}/start"'}
-            if path.is_file() and not path.is_symlink() and any(
-                line.partition(" --session-picker --login-manager")[0] in launchers
-                and " --session-picker --login-manager" in line
-                for line in path.read_text().splitlines()
-            ):
-                run("rm", "-f", "--", path)
-
 
 def install_gdm_ui(tmp, user, install):
     shell = shutil.which("gnome-shell")

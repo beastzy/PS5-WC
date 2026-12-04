@@ -35,9 +35,9 @@ controls, and Foot for the terminal shortcut. Then run:
 
 ## Session registration
 
-After installing, sign out and choose **PS5-WC Beta** from the session picker.
+After installing, sign out and choose **PS5-WC** from the session picker.
 The entry is normally installed under `/usr/share/wayland-sessions`.
-The beta uses the session ID `ps5-wc-beta` so you can keep your stable session installed.
+Updates reuse the checkout's registered session ID and remove duplicate entries for that checkout.
 
 - Preview system changes with `./install.sh --dry-run`.
 - Use `--session-id ID` to choose the entry filename.
@@ -49,7 +49,7 @@ desktop, use `./start --nested`.
 
 ## SDDM login theme
 
-When SDDM is installed, the beta installer offers the PS5-WC theme to everyone at the login screen. Use `./install.sh --no-sddm-theme` for the desktop session alone. Use `./install.sh --sddm-theme` to request SDDM and its theme dependencies explicitly. Choosing SDDM as the system display manager is a separate distribution setting. On machines using GDM, PS5-WC Beta still appears in the GDM session picker.
+When SDDM is installed, the beta installer offers the PS5-WC theme to everyone at the login screen. Use `./install.sh --no-sddm-theme` for the desktop session alone. Use `./install.sh --sddm-theme` to request SDDM and its theme dependencies explicitly. Choose GDM or SDDM through **Change Login Manager** when both are available. The desktop session is listed as **PS5-WC** in either manager.
 
 Use `./install.sh --sddm-theme-only` to install the theme and SDDM without
 rebuilding PS5-WC. On Debian, the theme requires Debian 13 or later for a
@@ -57,7 +57,7 @@ Qt 6 SDDM greeter and SDL3.
 
 After installing the theme on Debian,
 run `sudo dpkg-reconfigure sddm` in the guest and select **sddm**.
-Reboot the guest when ready. At the SDDM screen, select **PS5-WC Beta**
+Reboot the guest when ready. At the SDDM screen, select **PS5-WC**
 from the session picker.
 
 In the SDDM profile picker, use the D-pad to choose a profile and Cross/A
