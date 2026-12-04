@@ -8,20 +8,18 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
 const HELPER = '/usr/libexec/ps5-wc-login-manager-beta';
-const SOCKET = '/run/ps5-wc-login-manager-gdm.sock';
 const PANEL_STYLE = 'background-gradient-direction: vertical; ' +
     'background-gradient-start: #373839; background-gradient-end: #14191e;';
 
 export default class LoginManagerSwitch extends Extension {
     enable() {
-        if (!Main.sessionMode.isGreeter || !GLib.file_test(SOCKET, GLib.FileTest.EXISTS))
+        if (!Main.sessionMode.isGreeter)
             return;
 
         this._button = new PanelMenu.Button(0, 'Change Login Manager');
-        this._button.add_child(new St.Icon({
-            icon_name: 'system-switch-user-symbolic',
-            style_class: 'system-status-icon',
-        }));
+        const label = new St.Label({text: 'Change Login Manager'});
+        this._button.add_child(label);
+        this._button.set_label_actor(label);
         this._button.menu.box.set_style(PANEL_STYLE);
         for (const manager of ['GDM', 'SDDM'])
             this._button.menu.addAction(manager, () => this._confirm(manager));

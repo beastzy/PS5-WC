@@ -86,7 +86,8 @@ def main():
             run("systemctl", "disable", "--now", *sockets)
         paths = [HELPER, OWNER, *(UNIT_DIR / name for name in (*sockets, *SERVICES.values()))]
         paths += [EXTENSION_DIR / name for name in ("extension.js", "metadata.json")]
-        paths += [DEBIAN_DCONF / DCONF_NAME, SYSTEM_DCONF / DCONF_NAME]
+        paths += [DEBIAN_DCONF / DCONF_NAME, SYSTEM_DCONF / DCONF_NAME,
+                  SYSTEM_DCONF / "locks" / DCONF_NAME]
         run("rm", "-f", "--", *(path for path in paths if path.is_file() and not path.is_symlink()))
         if SYSTEM_DCONF.is_dir():
             run("dconf", "update")
@@ -148,20 +149,31 @@ def install_gdm_ui(tmp, install):
              if path.is_file() and path.name != DCONF_NAME and not path.name.startswith(".")]
     try:
         defaults.read(files)
-        value = defaults.get("org/gnome/shell", "enabled-extensions", fallback="[]").removeprefix("@as ")
-        extensions = ast.literal_eval(value)
-        if not isinstance(extensions, list) or any(not isinstance(item, str) for item in extensions):
-            raise ValueError
+        settings = {}
+        for key in ("enabled-extensions", "disabled-extensions"):
+            value = defaults.get("org/gnome/shell", key, fallback="[]").removeprefix("@as ")
+            extensions = ast.literal_eval(value)
+            if not isinstance(extensions, list) or any(not isinstance(item, str) for item in extensions):
+                raise ValueError
+            settings[key] = [item for item in extensions if item != UUID]
     except (configparser.Error, SyntaxError, ValueError):
         print("Preserved an existing GDM extension configuration the installer could not read.")
         return None
-    if UUID not in extensions:
-        extensions.append(UUID)
+    settings["enabled-extensions"].append(UUID)
     for name in ("extension.js", "metadata.json"):
         install(EXTENSIONS / name, EXTENSION_DIR / name)
     config = tmp / DCONF_NAME
-    config.write_text(f"{OWNERSHIP}[org/gnome/shell]\nenabled-extensions={extensions!r}\n")
+    config.write_text(f"{OWNERSHIP}[org/gnome/shell]\n"
+                      + "".join(f"{key}=@as {value!r}\n" for key, value in settings.items())
+                      + "disable-user-extensions=false\n")
     install(config, directory / DCONF_NAME)
+    if directory == SYSTEM_DCONF:
+        # Saved settings in GDM's own user database can override the system
+        # defaults. Keep these keys in the greeter profile on sign-out.
+        locks = tmp / "greeter-extension-locks"
+        keys = (*settings, "disable-user-extensions")
+        locks.write_text(OWNERSHIP + "".join(f"/org/gnome/shell/{key}\n" for key in keys))
+        install(locks, directory / "locks" / DCONF_NAME)
     return directory
 
 

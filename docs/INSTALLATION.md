@@ -87,7 +87,7 @@ checkout installed it.
 
 On systemd installations with both managers present, the beta installer
 enables **Change Login Manager** on the PS5-WC SDDM screen and adds a
-switch-user icon to GDM's top bar on supported GNOME Shell versions.
+labeled **Change Login Manager** button to GDM's top bar on supported GNOME Shell versions.
 Choose **GDM** or **SDDM**, then confirm **Switch and Restart** at the
 login screen. The switch is available to the active local greeter on
 seat0. Restart still follows the system's usual power permissions.
