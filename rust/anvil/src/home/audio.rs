@@ -98,6 +98,7 @@ struct AudioSpec {
 }
 
 const AUDIO: u32 = 0x10;
+const FULL_VOLUME_GAIN: f32 = 0.90;
 const DEFAULT_PLAYBACK: u32 = u32::MAX;
 const FLOAT: u32 = if cfg!(target_endian = "little") {
     0x8120
@@ -204,7 +205,7 @@ struct Stream(NonNull<c_void>);
 impl Stream {
     fn new(spec: &AudioSpec, gain: f32) -> Option<Self> {
         let stream = NonNull::new(unsafe { SDL_CreateAudioStream(spec, ptr::null()) })?;
-        unsafe { SDL_SetAudioStreamGain(stream.as_ptr(), gain) };
+        unsafe { SDL_SetAudioStreamGain(stream.as_ptr(), gain * FULL_VOLUME_GAIN) };
         Some(Self(stream))
     }
 

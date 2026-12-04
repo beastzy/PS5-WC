@@ -83,6 +83,61 @@ impl CaptureNotice {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct VolumeNotice {
+    pub(super) percent: u8,
+    pub(super) muted: bool,
+}
+
+impl VolumeNotice {
+    pub(super) const WIDTH: f64 = 366.0;
+    pub(super) const HEIGHT: f64 = 72.0;
+
+    pub(super) fn paint(self, cr: &Context, x: f64, y: f64) -> Result<(), cairo::Error> {
+        use super::native::{label, Align};
+
+        paint_hub_panel(cr, Rect(x + 1., y + 1., Self::WIDTH - 2., Self::HEIGHT - 2.), 26.)?;
+        let icon_y = y + Self::HEIGHT / 2.;
+        let icon_x = x + 22.;
+        cr.set_source_rgb(0.96, 0.97, 0.99);
+        cr.move_to(icon_x, icon_y - 5.);
+        cr.rel_line_to(7., 0.);
+        cr.rel_line_to(9., -8.);
+        cr.rel_line_to(0., 26.);
+        cr.rel_line_to(-9., -8.);
+        cr.rel_line_to(-7., 0.);
+        cr.close_path();
+        cr.fill()?;
+        cr.set_line_width(2.5);
+        if self.muted {
+            cr.move_to(icon_x + 23., icon_y - 5.);
+            cr.rel_line_to(10., 10.);
+            cr.move_to(icon_x + 33., icon_y - 5.);
+            cr.rel_line_to(-10., 10.);
+        } else {
+            cr.arc(icon_x + 13., icon_y, 12., -0.7, 0.7);
+            cr.new_sub_path();
+            cr.arc(icon_x + 13., icon_y, 18., -0.7, 0.7);
+        }
+        cr.stroke()?;
+
+        let bar_x = x + 68.;
+        let bar_width = 187.;
+        super::rounded(cr, bar_x, icon_y - 2.5, bar_width, 5., 2.5);
+        cr.set_source_rgba(1., 1., 1., 0.23);
+        cr.fill()?;
+        if !self.muted && self.percent > 0 {
+            let fill = bar_width * f64::from(self.percent) / 100.;
+            super::rounded(cr, bar_x, icon_y - 2.5, fill, 5., (fill / 2.).min(2.5));
+            cr.set_source_rgb(0.95, 0.96, 0.99);
+            cr.fill()?;
+        }
+        let value = if self.muted { "Muted".into() } else { format!("{}%", self.percent) };
+        label(cr, &value, (x + Self::WIDTH - 24., icon_y + 8.), 24., 550, (0.96, 0.97, 0.99), Align::Right);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Status {
     pub(super) mic: Option<bool>,
@@ -91,6 +146,7 @@ pub(super) struct Status {
     pub(super) revision: u64,
     popup: Option<Popup>,
     capture: Option<(CaptureNotice, Instant)>,
+    volume: Option<(VolumeNotice, Instant)>,
 }
 
 #[derive(Debug)]
@@ -102,6 +158,16 @@ struct Popup {
 }
 
 impl Status {
+    pub(super) fn show_volume(&mut self, notice: VolumeNotice) {
+        self.volume = Some((notice, Instant::now()));
+    }
+
+    pub(super) fn volume_at(&self, now: Instant) -> Option<(VolumeNotice, f64)> {
+        let (notice, start) = self.volume?;
+        let elapsed = now.saturating_duration_since(start).as_secs_f64();
+        (elapsed < 1.8).then(|| (notice, ((1.8 - elapsed) / 0.20).min(1.0)))
+    }
+
     pub(super) fn show_capture(&mut self, notice: CaptureNotice) {
         self.capture = Some((notice, Instant::now()));
     }

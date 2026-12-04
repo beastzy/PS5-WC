@@ -36,6 +36,7 @@ use smithay::{
 
 use crate::render::CustomRenderElements;
 pub use crate::recording::RecordingAction;
+pub(crate) use services::VolumeKey;
 use crate::{state::Backend, AnvilState};
 
 use audio::{Audio, Cue};
@@ -833,6 +834,12 @@ impl Home {
         self.sync_music();
     }
 
+    pub(crate) fn output_volume_key(&self, key: VolumeKey) {
+        if let Some(worker) = &self.service_requests {
+            let _ = worker.send(services::Request::OutputKey(key));
+        }
+    }
+
     fn show_peripherals(&mut self, controller: bool, microphone: bool, now: Instant) {
         if self.do_not_disturb {
             return;
@@ -918,6 +925,7 @@ impl Home {
         let now = Instant::now();
         self.launch_is_animating(now)
             || (!self.reduced_motion && self.status.capture_at(now).is_some_and(|(_, alpha)| alpha < 1.0))
+            || (!self.reduced_motion && self.status.volume_at(now).is_some_and(|(_, alpha)| alpha < 1.0))
             || (self.overlay == Overlay::Hubs && self.hub_progress(now) < 1.0)
             || (self.control_open() && self.control_progress(now) < 1.0)
             || self.focus_sheen_phase(now).is_some()
@@ -1412,7 +1420,12 @@ impl Home {
         R: Renderer + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
-        if !enabled || (!self.uses_keyboard() && self.launch.is_none() && self.status.capture_at(presentation_time).is_none()) {
+        if !enabled
+            || (!self.uses_keyboard()
+                && self.launch.is_none()
+                && self.status.capture_at(presentation_time).is_none()
+                && self.status.volume_at(presentation_time).is_none())
+        {
             return Vec::new();
         }
         let Some(mode) = output.current_mode() else {
@@ -1733,12 +1746,12 @@ impl Home {
 }
 
 // Load artwork and sound before the dashboard entrance without blocking scanout.
-pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, active: bool) {
+pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, active: bool, reset_volume: bool) {
     state.home.audio = Some(Audio::start(&state.home.root));
     state.home.set_audio_active(active);
     status::monitor(state);
     updates::install(state);
-    services::install(state);
+    services::install(state, reset_volume);
     hubs::install(state);
     crate::recording::install(state);
     crate::capture::install(state);

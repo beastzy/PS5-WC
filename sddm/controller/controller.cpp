@@ -2,6 +2,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QKeyEvent>
 #include <QLockFile>
 #include <QProcess>
 #include <QSaveFile>
@@ -126,10 +128,13 @@ public:
             return;
         active = enabled;
         attempts = 0;
-        if (active)
+        if (active) {
+            qGuiApp->installEventFilter(this);
             timer.start(1);
-        else
+        } else {
+            qGuiApp->removeEventFilter(this);
             close();
+        }
         emit activeChanged();
     }
 
@@ -139,6 +144,8 @@ public:
         for (const auto &effect : effects) {
             if (name != QLatin1String(effect.name) || !effect.stream)
                 continue;
+            if (name == QLatin1String("move") && SDL_GetAudioStreamQueued(effect.stream) > 0)
+                return;
             SDL_ClearAudioStream(effect.stream);
             SDL_PutAudioStreamData(effect.stream, effect.samples.data(),
                                    int(effect.samples.size() * sizeof(float)));
@@ -147,12 +154,53 @@ public:
         }
     }
 
+    Q_INVOKABLE void resetVolume() {
+        volume = 100;
+        muted = false;
+        applyVolume();
+    }
+
 signals:
     void activeChanged();
     void playingChanged();
     void startupPlayingChanged();
+    void volumeAdjusted(int percent, bool muted);
 
 private:
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (!active || event->type() != QEvent::KeyPress)
+            return false;
+        auto *key = static_cast<QKeyEvent *>(event);
+        switch (key->key()) {
+            case Qt::Key_VolumeUp:
+                volume = std::min(volume + 5, 100);
+                muted = false;
+                break;
+            case Qt::Key_VolumeDown:
+                volume = std::max(volume - 5, 0);
+                muted = false;
+                break;
+            case Qt::Key_VolumeMute:
+                if (key->isAutoRepeat())
+                    return true;
+                muted = !muted;
+                break;
+            default:
+                return false;
+        }
+        applyVolume();
+        emit volumeAdjusted(volume, muted);
+        return true;
+    }
+
+    void applyVolume() const {
+        if (device)
+            SDL_SetAudioDeviceGain(device, muted ? 0.0f : volume / 100.0f);
+    }
+
+    inline static int volume = 100;
+    inline static bool muted = false;
+
     struct Effect {
         const char *name;
         float gain;
@@ -173,7 +221,7 @@ private:
             return nullptr;
         }
         if (result)
-            SDL_SetAudioStreamGain(result, gain);
+            SDL_SetAudioStreamGain(result, gain * 0.90f);
         return result;
     }
 
@@ -199,6 +247,7 @@ private:
     bool start() {
         if (!connectDevice())
             return false;
+        applyVolume();
         for (auto &effect : effects) {
             const auto filename = QByteArray(effect.name) + ".mp3";
             SF_INFO cueInfo{};
@@ -206,10 +255,21 @@ private:
             if (!file)
                 continue;
             if (cueInfo.channels > 0 && cueInfo.channels <= 2 && cueInfo.frames > 0) {
-                const auto frames = std::min(cueInfo.frames, sf_count_t(cueInfo.samplerate));
+                const bool move = QLatin1String(effect.name) == QLatin1String("move");
+                const auto limit = move ? cueInfo.samplerate * 140 / 1000 : cueInfo.samplerate;
+                const auto frames = std::min(cueInfo.frames, sf_count_t(limit));
                 effect.samples.resize(size_t(frames * cueInfo.channels));
                 const auto read = sf_readf_float(file, effect.samples.data(), frames);
                 effect.samples.resize(size_t(read * cueInfo.channels));
+                if (move) {
+                    const auto attack = float(std::max(1, cueInfo.samplerate * 2 / 1000));
+                    const auto release = float(std::max(1, cueInfo.samplerate * 12 / 1000));
+                    for (sf_count_t frame = 0; frame < read; ++frame) {
+                        const auto fade = std::min({1.0f, frame / attack, (read - 1 - frame) / release});
+                        for (int channel = 0; channel < cueInfo.channels; ++channel)
+                            effect.samples[frame * cueInfo.channels + channel] *= fade;
+                    }
+                }
                 if (!effect.samples.empty())
                     effect.stream = stream(cueInfo, effect.gain);
             }
@@ -230,7 +290,7 @@ private:
                 return false;
         }
 
-        music = stream(info, startupPlaying ? 3.4f : 0.70f);
+        music = stream(info, startupPlaying ? 3.4f : 0.25f);
         if (!music)
             return false;
         channels = info.channels;
@@ -308,7 +368,7 @@ private:
     SNDFILE *track = nullptr;
     std::array<float, 4096> buffer{};
     // Each cue leaves enough peak headroom to play over the music bed.
-    std::array<Effect, 4> effects{{{"move", 4.4f}, {"select", 2.0f}, {"back", 2.8f}, {"dialog", 3.7f}}};
+    std::array<Effect, 4> effects{{{"move", 4.0f}, {"select", 2.1f}, {"back", 2.1f}, {"dialog", 2.1f}}};
     int channels = 0;
     int attempts = 0;
     bool startupPlaying = false;

@@ -259,6 +259,12 @@ Rectangle {
         target: controller.item
         function onAction(name) { root.controllerAction(name) }
         function onManagerFinished(success) { root.managerFinished(success) }
+        function onVolumeAdjusted(percent, isMuted) {
+            volumeFlyout.percent = percent
+            volumeFlyout.muted = isMuted
+            volumeFlyout.opacity = 1
+            volumeTimeout.restart()
+        }
     }
     Behavior on loginUiOpacity {
         NumberAnimation { duration: 150; easing.type: Easing.InOutSine }
@@ -274,6 +280,7 @@ Rectangle {
         }
         function onActiveChanged() {
             if (root.Window.window.active && root.loginComplete) {
+                if (controller.item) controller.item.resetVolume()
                 root.loginComplete = false
                 picker.forceActiveFocus()
             }
@@ -799,6 +806,62 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+    Item {
+        id: volumeFlyout
+        z: 50
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: 103 * root.u
+        anchors.rightMargin: 42 * root.u
+        width: 342 * root.u
+        height: 68 * root.u
+        opacity: 0
+        visible: opacity > 0
+        property int percent: 100
+        property bool muted: false
+        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        Timer {
+            id: volumeTimeout
+            interval: 1600
+            onTriggered: volumeFlyout.opacity = 0
+        }
+        PopupSurface {
+            anchors.fill: parent
+            radius: 24 * root.u
+        }
+        Image {
+            anchors.verticalCenter: parent.verticalCenter
+            x: 18 * root.u
+            height: 34 * root.u
+            width: height
+            sourceSize: Qt.size(Math.ceil(width * 2), Math.ceil(height * 2))
+            source: "volume.svg"
+            opacity: volumeFlyout.muted ? 0.48 : 1
+        }
+        Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            x: 63 * root.u
+            width: 174 * root.u
+            height: 4 * root.u
+            radius: height / 2
+            color: "#3bffffff"
+            Rectangle {
+                width: volumeFlyout.muted ? 0 : parent.width * volumeFlyout.percent / 100
+                height: parent.height
+                radius: parent.radius
+                color: "#f2f5fb"
+            }
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: parent.right
+            anchors.rightMargin: 22 * root.u
+            text: volumeFlyout.muted ? qsTr("Muted") : qsTr("%1%").arg(volumeFlyout.percent)
+            font.pixelSize: 23 * root.u
+            font.weight: Font.DemiBold
+            color: "#f5f7fc"
         }
     }
     StartupIntro {

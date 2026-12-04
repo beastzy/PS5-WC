@@ -7,6 +7,6 @@ libexec=$(pkg-config --variable=libexecdir Qt6Core)
 if [ -z "$libexec" ] || [ ! -x "$libexec/moc" ]; then
     libexec=$(/usr/bin/qmake6 -query QT_HOST_LIBEXECS 2>/dev/null || qmake-qt6 -query QT_HOST_LIBEXECS)
 fi
-"$libexec/moc" $(pkg-config --cflags Qt6Qml) "$src/controller.cpp" -o "$out/controller.moc"
-c++ -std=c++17 -O2 -fPIC -shared -I"$out" $(pkg-config --cflags Qt6Qml sdl3 sndfile) \
-    "$src/controller.cpp" -o "$out/libps5wccontroller.so" $(pkg-config --libs Qt6Qml sdl3 sndfile)
+"$libexec/moc" $(pkg-config --cflags Qt6Qml Qt6Gui) "$src/controller.cpp" -o "$out/controller.moc"
+c++ -std=c++17 -O2 -fPIC -shared -I"$out" $(pkg-config --cflags Qt6Qml Qt6Gui sdl3 sndfile) \
+    "$src/controller.cpp" -o "$out/libps5wccontroller.so" $(pkg-config --libs Qt6Qml Qt6Gui sdl3 sndfile)

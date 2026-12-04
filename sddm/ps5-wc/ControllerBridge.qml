@@ -11,6 +11,7 @@ QtObject {
     readonly property bool managerAvailable: manager.available
     signal action(string name)
     signal managerFinished(bool success)
+    signal volumeAdjusted(int percent, bool muted)
 
     function claimWelcome() {
         return startup.claimWelcome()
@@ -30,6 +31,10 @@ QtObject {
         sound.cue(name)
     }
 
+    function resetVolume() {
+        sound.resetVolume()
+    }
+
     property Input.Controller pad: Input.Controller {
         active: bridge.active && bridge.controllerEnabled
         onAction: name => bridge.action(name)
@@ -38,5 +43,6 @@ QtObject {
         directory: Qt.resolvedUrl("audio/")
         startupPlaying: bridge.startupPlaying
         active: bridge.active && bridge.audioEnabled
+        onVolumeAdjusted: (percent, muted) => bridge.volumeAdjusted(percent, muted)
     }
 }

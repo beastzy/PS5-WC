@@ -3,12 +3,34 @@ use std::{
     process::Command,
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use smithay::reexports::calloop::channel::{channel, Event};
+use smithay::{
+    input::keyboard::Keysym,
+    reexports::calloop::channel::{channel, Event},
+};
 
+use super::status::VolumeNotice;
 use crate::{state::Backend, AnvilState};
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum VolumeKey {
+    Up,
+    Down,
+    Mute,
+}
+
+impl VolumeKey {
+    pub(crate) fn from_keysym(sym: Keysym) -> Option<Self> {
+        match sym {
+            Keysym::XF86_AudioRaiseVolume => Some(Self::Up),
+            Keysym::XF86_AudioLowerVolume => Some(Self::Down),
+            Keysym::XF86_AudioMute => Some(Self::Mute),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Audio {
@@ -71,6 +93,7 @@ pub(super) enum Request {
     Select(Audio, String),
     Volume(Audio, String, i8),
     Mute(Audio, String),
+    OutputKey(VolumeKey),
     Transport(String, &'static str),
     PauseRed,
 }
@@ -86,6 +109,51 @@ fn command(program: &str, args: &[&str]) -> Option<String> {
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+const DEFAULT_SINK: &str = "@DEFAULT_SINK@";
+
+fn set_output_level(percent: u16) -> Option<()> {
+    command("pactl", &["set-sink-volume", DEFAULT_SINK, &format!("{percent}%")])?;
+    command("pactl", &["set-sink-mute", DEFAULT_SINK, "0"])?;
+    Some(())
+}
+
+fn reset_output_level() -> Option<()> {
+    // Pulse can briefly expose a dummy output before the real device is ready.
+    let sink = command("pactl", &["get-default-sink"])?;
+    if sink.is_empty() || sink == "auto_null" {
+        return None;
+    }
+    set_output_level(100)
+}
+
+fn average_level(text: &str) -> Option<u16> {
+    let (sum, count) = text
+        .split_whitespace()
+        .filter_map(|part| part.strip_suffix('%')?.parse::<u16>().ok())
+        .fold((0u32, 0u32), |(sum, count), level| (sum + u32::from(level), count + 1));
+    (count > 0).then(|| (sum / count) as u16)
+}
+
+fn adjust_output(key: VolumeKey) -> Option<VolumeNotice> {
+    let level = average_level(&command("pactl", &["get-sink-volume", DEFAULT_SINK])?)?;
+    let (percent, muted) = match key {
+        VolumeKey::Mute => {
+            command("pactl", &["set-sink-mute", DEFAULT_SINK, "toggle"])?;
+            let muted = command("pactl", &["get-sink-mute", DEFAULT_SINK])? == "Mute: yes";
+            (level.min(100), muted)
+        }
+        VolumeKey::Up | VolumeKey::Down => {
+            let percent = match key {
+                VolumeKey::Up => (level.min(100) + 5).min(100),
+                _ => level.min(100).saturating_sub(5),
+            };
+            set_output_level(percent)?;
+            (percent, false)
+        }
+    };
+    Some(VolumeNotice { percent: percent as u8, muted })
 }
 
 fn audio_devices(audio: Audio) -> Vec<Device> {
@@ -112,14 +180,7 @@ fn parse_devices(text: &str, default: Option<&str>, audio: Audio) -> Vec<Device>
             } else if let Some(value) = line.strip_prefix("Mute: ") {
                 muted = value == "yes";
             } else if let Some(value) = line.strip_prefix("Volume: ") {
-                let levels: Vec<u16> = value
-                    .split_whitespace()
-                    .filter_map(|part| part.strip_suffix('%')?.parse().ok())
-                    .collect();
-                if !levels.is_empty() {
-                    volume = ((levels.iter().map(|level| u32::from(*level)).sum::<u32>())
-                        / levels.len() as u32) as u16;
-                }
+                volume = average_level(value).unwrap_or(0);
             } else if line
                 .strip_prefix("Monitor of Sink: ")
                 .is_some_and(|value| value != "n/a")
@@ -172,11 +233,12 @@ fn media() -> Option<Media> {
         .max_by_key(|track| track.playing)
 }
 
-fn perform(request: Request, watch: &mut bool) -> Result<(), &'static str> {
+fn perform(request: Request, watch: &mut bool) -> Result<Option<VolumeNotice>, &'static str> {
+    const UNAVAILABLE: &str = "The device or media player is unavailable.";
     let result = match request {
         Request::Watch(active) => {
             *watch = active;
-            return Ok(());
+            return Ok(None);
         }
         Request::Select(kind, id) => {
             command("pactl", &[&format!("set-default-{}", kind.device()), &id])
@@ -193,32 +255,40 @@ fn perform(request: Request, watch: &mut bool) -> Result<(), &'static str> {
             "pactl",
             &[&format!("set-{}-mute", kind.device()), &id, "toggle"],
         ),
+        Request::OutputKey(key) => return Ok(adjust_output(key)),
         Request::Transport(player, action) => command("playerctl", &["--player", &player, action]),
         Request::PauseRed => {
             // Red may already have closed by the time Home requests a pause.
             let _ = command("playerctl", &["--player", "red", "pause"]);
-            return Ok(());
+            return Ok(None);
         }
     };
-    result
-        .map(|_| ())
-        .ok_or("The device or media player is unavailable.")
+    result.map(|_| None).ok_or(UNAVAILABLE)
 }
 
 enum Update {
     Snapshot(Snapshot),
     Error(&'static str),
+    Volume(VolumeNotice),
 }
 
 fn watch(
     requests: Receiver<Request>,
     updates: smithay::reexports::calloop::channel::Sender<Update>,
+    reset_volume: bool,
 ) {
     let mut active = false;
     let mut cached = Snapshot::default();
+    let mut reset_attempts = if reset_volume { 8 } else { 0 };
+    let mut reset_at = Instant::now();
     loop {
-        let request = if active {
-            match requests.recv_timeout(Duration::from_millis(1250)) {
+        let timeout = if reset_attempts > 0 {
+            Some(reset_at.saturating_duration_since(Instant::now()))
+        } else {
+            active.then_some(Duration::from_millis(1250))
+        };
+        let request = if let Some(timeout) = timeout {
+            match requests.recv_timeout(timeout) {
                 Ok(request) => Some(request),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -228,11 +298,27 @@ fn watch(
             Some(request)
         };
         for request in request.into_iter().chain(requests.try_iter().take(16)) {
-            if let Err(error) = perform(request, &mut active) {
-                if updates.send(Update::Error(error)).is_err() {
-                    return;
-                }
+            if matches!(
+                &request,
+                Request::OutputKey(_) | Request::Volume(Audio::Output, _, _) | Request::Mute(Audio::Output, _)
+            ) {
+                reset_attempts = 0;
             }
+            let update = match perform(request, &mut active) {
+                Ok(Some(volume)) => Update::Volume(volume),
+                Ok(None) => continue,
+                Err(error) => Update::Error(error),
+            };
+            if updates.send(update).is_err() {
+                return;
+            }
+        }
+        if reset_attempts > 0 && Instant::now() >= reset_at {
+            reset_attempts -= 1;
+            if reset_output_level().is_some() {
+                reset_attempts = 0;
+            }
+            reset_at = Instant::now() + Duration::from_millis(750);
         }
         if active {
             let snapshot = Snapshot {
@@ -255,7 +341,7 @@ fn watch(
     }
 }
 
-pub(super) fn install<B: Backend + 'static>(state: &mut AnvilState<B>) {
+pub(super) fn install<B: Backend + 'static>(state: &mut AnvilState<B>, reset_volume: bool) {
     let (updates, receive) = channel();
     if let Err(error) = state.handle.insert_source(receive, |event, _, state| {
         if let Event::Msg(update) = event {
@@ -265,6 +351,10 @@ pub(super) fn install<B: Backend + 'static>(state: &mut AnvilState<B>) {
                     state.home.changed();
                 }
                 Update::Error(error) => state.home.control_error(error),
+                Update::Volume(volume) => {
+                    state.home.status.show_volume(volume);
+                    state.home.changed();
+                }
             }
         }
     }) {
@@ -273,7 +363,7 @@ pub(super) fn install<B: Backend + 'static>(state: &mut AnvilState<B>) {
     }
     let (send, requests) = mpsc::channel();
     state.home.service_requests = Some(send);
-    thread::spawn(move || watch(requests, updates));
+    thread::spawn(move || watch(requests, updates, reset_volume));
 }
 
 #[cfg(test)]

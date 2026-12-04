@@ -10,7 +10,7 @@ use crate::{
     apps::{RedWindow, RED_DESKTOP},
     focus::{KeyboardFocusTarget, PointerFocusTarget},
     game_session::{GameSession, Mode},
-    home::HomeAction,
+    home::{HomeAction, VolumeKey},
     shell::WindowElement,
     state::ActiveGame,
     window::Identity,
@@ -814,6 +814,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let time = Event::time_msec(&evt);
         let keyboard = self.seat.get_keyboard().unwrap();
 
+        let mut exclusive_layer = false;
         for layer in self.layer_shell_state.layer_surfaces().rev() {
             let data = with_states(layer.wl_surface(), |states| {
                 *states.cached_state.get::<LayerSurfaceCachedState>().current()
@@ -828,10 +829,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 });
                 if let Some(surface) = surface {
                     keyboard.set_focus(self, Some(surface.into()), serial);
-                    keyboard.input::<(), _>(self, keycode, state, serial, time, |_, _, _| {
-                        FilterResult::Forward
-                    });
-                    return KeyAction::None;
+                    exclusive_layer = true;
+                    break;
                 };
             }
         }
@@ -869,7 +868,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     // so that we can decide on a release if the key
                     // should be forwarded to the client or not.
                     if let KeyState::Pressed = state {
-                        if !inhibited {
+                        if let Some(key) = VolumeKey::from_keysym(keysym) {
+                            let held = state_data.suppressed_keys.contains(&keysym);
+                            if !held || !matches!(key, VolumeKey::Mute) {
+                                state_data.home.output_volume_key(key);
+                            }
+                            if !held {
+                                state_data.suppressed_keys.push(keysym);
+                            }
+                            return FilterResult::Intercept(KeyAction::None);
+                        }
+                        if !inhibited && !exclusive_layer {
                             let action = process_keyboard_shortcut(*modifiers, keysym).or_else(|| {
                                 if state_data.home.uses_keyboard()
                                     && !modifiers.alt

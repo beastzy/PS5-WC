@@ -138,6 +138,7 @@ def main():
         files.update({name: root / "assets/sfx" / filename for name, filename in sounds.items()})
         files["intro-background.png"] = root / "assets/ui/settings_startup_gradient.png"
         files["profile-controller.png"] = root / "assets/ui/status_notice_controller_icon.png"
+        files["volume.svg"] = root / "assets/icons/control_center/cc-volume.svg"
         for file in files.values():
             if not file.is_file():
                 parser.exit(1, f"Missing SDDM theme asset: {file}\n")

@@ -224,7 +224,7 @@ pub fn run_winit() {
         .update_formats(state.backend_data.backend.renderer().shm_formats());
     state.space.map_output(&output, (0, 0));
     crate::gamepad::install(&state, false);
-    crate::home::install_runtime(&mut state, true);
+    crate::home::install_runtime(&mut state, true, false);
 
     #[cfg(feature = "xwayland")]
     state.start_xwayland();

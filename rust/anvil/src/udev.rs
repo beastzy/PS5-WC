@@ -345,7 +345,7 @@ pub fn run_udev() -> Result<(), String> {
     state.controller_active = state.backend_data.session.is_active();
     crate::gamepad::install(&state, true);
     let active = state.controller_active;
-    crate::home::install_runtime(&mut state, active);
+    crate::home::install_runtime(&mut state, active, true);
 
     /*
      * Initialize the udev backend

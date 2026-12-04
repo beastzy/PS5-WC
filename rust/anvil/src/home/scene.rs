@@ -61,6 +61,7 @@ pub(super) struct Scene {
     hero_cache: VecDeque<(usize, Option<Layer>)>,
     notices: Option<Layer>,
     capture_notice: Option<Layer>,
+    volume_notice: Option<Layer>,
     control: Option<Layer>,
     control_panel: Option<Layer>,
     control_scrim: Option<Layer>,
@@ -427,6 +428,18 @@ impl Scene {
         let scale = output.scale;
         let whole = output.band(0.0, layout.height);
         let mut elements = Vec::with_capacity(5);
+        if let Some((notice, alpha)) = home.status.volume_at(now) {
+            use super::status::VolumeNotice;
+            let x = DESIGN_WIDTH - VolumeNotice::WIDTH - 54.;
+            let y = layout.y(115.);
+            let bounds = output.region(x, y, x + VolumeNotice::WIDTH, y + VolumeNotice::HEIGHT);
+            output.add(
+                &mut elements, renderer, &mut self.volume_notice, bounds, 1, false,
+                Revision::fixed(u64::from(notice.percent), u64::from(notice.muted)),
+                if home.reduced_motion { 1. } else { alpha }, 0.,
+                |cr| notice.paint(cr, x, y),
+            );
+        }
         if let Some((notice, alpha)) = home.status.capture_at(now) {
             use super::CaptureNotice;
             let x = (DESIGN_WIDTH - CaptureNotice::WIDTH) / 2.0;
