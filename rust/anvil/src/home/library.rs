@@ -419,19 +419,7 @@ impl Home {
             }
             cr.restore()?;
             if focused {
-                super::focus_sheen::mark(cr, Rect(x, y, tile, tile), 42. * scale);
-                self.focus_ring(
-                    cr,
-                    Rect(
-                        x - ring_offset,
-                        y - ring_offset,
-                        tile + 2.0 * ring_offset,
-                        tile + 2.0 * ring_offset,
-                    ),
-                    42.0 * scale,
-                    DESIGN_WIDTH * 0.002 * 1.12,
-                    1.0,
-                )?;
+                self.paint_game_library_focus(cr, grid, Rect(left, top, side, side))?;
             }
         } else {
             let radius = 66.0 * scale;
@@ -497,6 +485,19 @@ impl Home {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn paint_game_library_focus(
+        &self, cr: &Context, grid: Grid, Rect(left, top, side, _): Rect,
+    ) -> Result<(), cairo::Error> {
+        let inset = 9.0 * grid.font_scale;
+        let ring_side = side - 2.0 * inset;
+        let offset = DESIGN_WIDTH * 0.003;
+        let radius = 42.0 * grid.font_scale;
+        super::focus_sheen::mark(cr, Rect(left + inset + offset, top + inset + offset,
+            ring_side - 2.0 * offset, ring_side - 2.0 * offset), radius);
+        self.focus_ring(cr, Rect(left + inset, top + inset, ring_side, ring_side),
+            radius, DESIGN_WIDTH * 0.002 * 1.12, 1.0)
     }
 
     pub(super) fn paint_library_page(

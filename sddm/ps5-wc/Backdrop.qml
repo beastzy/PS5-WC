@@ -9,6 +9,7 @@ Rectangle {
     property real settledOpacity: 1
     property real elapsed: 18.18
     property bool idleMotion: false
+    property bool prepareIntroDust: false
     readonly property real sweep: ramp(9.88, 11.15)
     readonly property real cloud: ramp(10.78, 12.72)
     readonly property real ribbon: ramp(13.35, 17.6)
@@ -66,12 +67,18 @@ Rectangle {
         visible: opacity > 0
     }
 
-    Item {
+    Loader {
+        id: dust
         anchors.fill: parent
         opacity: sky.dustOpacity * (1 - settled.opacity)
         visible: opacity > 0
+        // Prepare the field during the intro lead-in. A normal logout already
+        // has the settled artwork and only needs its animated login particles.
+        active: sky.prepareIntroDust || settled.status === Image.Error
+        asynchronous: !visible
+        readonly property real motionTime: visible ? sky.elapsed : 0
 
-        Repeater {
+        sourceComponent: Repeater {
             model: 280
 
             Image {
@@ -91,10 +98,10 @@ Rectangle {
                 readonly property real travel: inRibbon ? 0 : (1 - sky.sweep) * (0.29 + 0.47 * depth)
 
                 x: (0.5 + (fieldX - 0.5) * (1 + travel) + sky.flyby * depth * 0.21
-                    + Math.sin(phase + sky.elapsed * 0.9) * 0.008) * sky.width - width / 2
+                    + Math.sin(phase + dust.motionTime * 0.9) * 0.008) * sky.width - width / 2
                 // The ribbon brightens in place as the scattered field fades.
                 y: ((inRibbon ? ribbonY : fieldY + travel * (0.5 - fieldX))
-                    + Math.sin(phase + sky.elapsed * 0.65) * (inRibbon ? 0.0018 : 0.009))
+                    + Math.sin(phase + dust.motionTime * 0.65) * (inRibbon ? 0.0018 : 0.009))
                     * sky.height - height / 2
                 width: (inRibbon ? 3.7 + depth * 27
                                  : 2.3 + depth * (30 - 14 * sky.cloud + 33 * sky.flyby))
@@ -102,7 +109,7 @@ Rectangle {
                 height: width
                 source: index % 5 === 0 ? "dust-white.png" : "dust-gold.png"
                 opacity: Math.min(1, 0.18 + 0.78 * noise(17) + sky.flyby * depth * 0.48)
-                    * (0.79 + 0.21 * Math.sin(phase + sky.elapsed * 2.1))
+                    * (0.79 + 0.21 * Math.sin(phase + dust.motionTime * 2.1))
                     * (inRibbon ? sky.ribbon : 1 - 0.60 * sky.ribbon)
             }
         }

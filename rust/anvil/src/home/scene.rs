@@ -70,11 +70,14 @@ pub(super) struct Scene {
     hub_background: Option<Layer>,
     settings: settings::SettingsLayers,
     welcome_cards: Option<Layer>,
+    welcome_focus: Option<Layer>,
     welcome_backdrop: Option<Layer>,
     current_tile: Option<PresentedTile>,
     outgoing_tile: Option<PresentedTile>,
     last_blend: f64,
     library_tiles: HashMap<usize, Layer>,
+    library_focus: Option<Layer>,
+    focused_apps: VecDeque<(usize, Option<Layer>)>,
     library_heading: Option<Layer>,
 }
 
@@ -84,7 +87,7 @@ pub(super) struct Scene {
 struct PresentedTile {
     selection: (Page, usize),
     backdrop: Layer,
-    details: [Option<(Layer, Region)>; 2],
+    details: [Option<(Layer, Region)>; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,7 +354,12 @@ fn lru<K: PartialEq>(
 }
 
 impl Scene {
+    pub(super) fn invalidate_welcome_cards(&mut self) {
+        self.welcome_cards = None;
+    }
+
     pub(super) fn invalidate_games(&mut self) {
+        self.invalidate_welcome_cards();
         self.carousel_tiles[0].clear();
         self.carousel_title = None;
         self.details_cache.retain(|(key, _)| key.page != Page::Games);
@@ -604,6 +612,8 @@ impl Scene {
         }
         if !home.library.open {
             self.library_tiles.clear();
+            self.library_focus = None;
+            self.focused_apps.clear();
             self.library_heading = None;
         }
 
@@ -685,7 +695,7 @@ impl Scene {
         self.last_blend = blend;
         let opacity = info * blend;
         let offset = layout.y(27.0) * (1.0 - info);
-        let mut details = [None, None];
+        let mut details = [None, None, None];
         if let Some((left, top, right, logo)) =
             (opacity > 0.0).then(|| home.info_bounds(layout)).flatten()
         {
@@ -715,13 +725,22 @@ impl Scene {
         }
         if opacity > 0.0 {
             if home.welcome_selected() {
+                if let Some((index, rect @ Rect(x, y, w, h))) = home.welcome_focus_rect(layout) {
+                    let bounds = output.region(x - 12., y - 12., x + w + 12., y + h + 12.);
+                    output.add(
+                        &mut elements, renderer, &mut self.welcome_focus, bounds, 1, false,
+                        Revision::fixed(index as u64, u64::from(home.high_contrast)),
+                        opacity, offset, |cr| home.paint_welcome_focus(cr, rect),
+                    );
+                    details[1] = self.welcome_focus.clone().map(|layer| (layer, bounds));
+                }
                 let bounds = output.band(layout.y(795.0), layout.height);
                 output.add(
                     &mut elements, renderer, &mut self.welcome_cards, bounds, 1, false,
-                    Revision::fixed(version, home.art_revision), opacity, offset,
+                    Revision::fixed(0, 0), opacity, offset,
                     |cr| home.paint_welcome_cards(cr, layout),
                 );
-                details[1] = self.welcome_cards.clone().map(|layer| (layer, bounds));
+                details[2] = self.welcome_cards.clone().map(|layer| (layer, bounds));
             } else if let Some(achievements) = home.carousel_achievement_progress() {
                 let Rect(x, y, w, h) = Home::carousel_achievement_rect(layout);
                 let bounds = output.region(x, y, x + w, y + h);
@@ -962,7 +981,6 @@ impl Scene {
         let grid = Grid::new(layout, home.page);
         let count = home.library_entries().len();
         let offset = home.library.offset;
-        let version = home.version;
         let library_revision = home.library.revision;
         let games = home.page == Page::Games;
         let factor = f64::from(output.width) / DESIGN_WIDTH;
@@ -972,7 +990,7 @@ impl Scene {
 
         output.add(
             elements, renderer, &mut self.header, output.band(0.0, grid.top), 1, false,
-            Revision::fixed(version, minute), 1.0, 0.0,
+            Revision::fixed(home.header_revision(), minute), 1.0, 0.0,
             |cr| home.paint_header(cr, layout, time),
         );
         let heading_height = layout.y(if count == 0 { 340.0 } else { 200.0 });
@@ -980,7 +998,7 @@ impl Scene {
             output.add(
                 elements, renderer, &mut self.library_heading,
                 output.band(grid.top, grid.top + heading_height), 1, false,
-                Revision::fixed(version, 0), 1.0, 0.0,
+                Revision::fixed((count as u64) << 1 | u64::from(games), offset.to_bits()), 1.0, 0.0,
                 |cr| {
                     home.paint_library_heading(cr, grid);
                     Ok(())
@@ -990,44 +1008,65 @@ impl Scene {
         let visible = grid.visible(count, offset);
         self.library_tiles.retain(|index, _| visible.contains(index));
         for index in visible {
-            let entry = home.library_entries()[index].clone();
-            let art = entry.image.as_deref().and_then(|path| home.art(path));
             let alpha = home.library.opacity(now, index, games);
             if alpha <= 0.0 {
                 continue;
             }
             let focused = index == home.library.selected && home.header_focus.is_none();
-            let detail = u64::from(art.is_some()) | (u64::from(focused) << 1);
-            let layer = self.library_tiles.entry(index).or_insert_with(|| Layer::new((side, side), false));
-            if let Err(error) = layer.upload(Revision::fixed(library_revision, detail), |cr| {
-                let scale = f64::from(side) / grid.size();
-                cr.scale(scale, scale);
-                home.paint_library_cell(cr, grid, Rect(0.0, 0.0, grid.size(), grid.size()), &entry, art.as_ref(), focused)
-            }) {
-                tracing::warn!(%error, "Could not paint library tile");
-                continue;
-            }
-
             let Rect(x, y, _, _) = grid.cell(index, offset);
-            let last = elements.len();
-            output.add_element(
-                elements, renderer, layer, ((x * factor).round(), (y * factor).round()),
-                (f64::from(side), f64::from(side)), alpha, false, None,
-            );
-            if let Some(target) = output.focus {
-                if let Some(mut focus) = target.get().filter(|focus| focus.index == last) {
-                    let Rect(x, y, w, h) = focus.area.clip;
-                    let top = y.max(grid.top);
-                    focus.area.clip = Rect(x, top, w, (y + h - top).max(0.));
-                    target.set((focus.area.clip.3 > 0.).then_some(focus));
+            let at = ((x * factor).round(), (y * factor).round());
+            let extent = (f64::from(side), f64::from(side));
+            let cell = Rect(0.0, 0.0, grid.size(), grid.size());
+            let mut place = |layer: &Layer| {
+                let last = elements.len();
+                output.add_element(elements, renderer, layer, at, extent, alpha, false, None);
+                if elements.len() == last {
+                    return;
                 }
-            }
-            if elements.len() > last {
+                if let Some(target) = output.focus {
+                    if let Some(mut focus) = target.get().filter(|focus| focus.index == last) {
+                        let Rect(x, y, w, h) = focus.area.clip;
+                        let top = y.max(grid.top);
+                        focus.area.clip = Rect(x, top, w, (y + h - top).max(0.));
+                        target.set((focus.area.clip.3 > 0.).then_some(focus));
+                    }
+                }
                 if let Some(CustomRenderElements::Home(tile)) = elements.pop() {
                     if let Some(tile) = CropRenderElement::from_element(Wrap::from(tile), output.scale, viewport) {
                         elements.push(CustomRenderElements::HomeClip(tile));
                     }
                 }
+            };
+            if games && focused {
+                let ring = self.library_focus.get_or_insert_with(|| Layer::new((side, side), false));
+                match ring.upload(Revision::fixed(u64::from(home.high_contrast), 0), |cr| {
+                    cr.scale(f64::from(side) / grid.size(), f64::from(side) / grid.size());
+                    home.paint_game_library_focus(cr, grid, cell)
+                }) {
+                    Ok(()) => place(ring),
+                    Err(error) => tracing::warn!(%error, "Could not paint library focus ring"),
+                }
+            }
+            let focused_app = !games && focused;
+            let layer = if focused_app {
+                // Apps tint the entire focused tile. Keep a few recent variants for reversals.
+                lru(&mut self.focused_apps, index, 3).get_or_insert_with(|| Layer::new((side, side), false))
+            } else {
+                self.library_tiles.entry(index).or_insert_with(|| Layer::new((side, side), false))
+            };
+            if layer.revision == Some(Revision::fixed(library_revision, 1)) {
+                place(layer);
+                continue;
+            }
+            let art_path = home.library_entries()[index].image.clone();
+            let art = art_path.as_deref().and_then(|path| home.art(path));
+            if let Err(error) = layer.upload(Revision::fixed(library_revision, u64::from(art.is_some())), |cr| {
+                cr.scale(f64::from(side) / grid.size(), f64::from(side) / grid.size());
+                home.paint_library_cell(cr, grid, cell, &home.library_entries()[index], art.as_ref(), focused_app)
+            }) {
+                tracing::warn!(%error, "Could not paint library tile");
+            } else {
+                place(layer);
             }
         }
         let (background, shade) = home.library_background();
@@ -1078,9 +1117,9 @@ impl Scene {
                     opacity: grow,
                 });
             }
-            let entry = home.carousel_entry(index).cloned();
+            let entry = home.carousel_entry(index);
             if home.page == Page::Games && index == home.selected() {
-                if let Some(game) = entry.as_ref().filter(|entry| !entry.id.is_empty()) {
+                if let Some(game) = entry.filter(|entry| !entry.id.is_empty()) {
                     let (x, y, alpha) = visual::carousel_title_position(rect, grow);
                     if alpha > 0.0 {
                         let width = (visual::CAROUSEL_TITLE_WIDTH * factor).ceil() as i32;
@@ -1108,15 +1147,19 @@ impl Scene {
                     continue;
                 }
             }
-            let icon = match entry.as_ref() {
-                Some(entry) => entry.image.clone(),
-                None => Some(home.asset("icons/game-library.png")),
-            };
-            let art_ready = icon.as_deref().and_then(|path| home.art(path)).is_some();
             let layer = cache[index].get_or_insert_with(|| Layer::new((side + 4, side + 4), false));
+            let art_ready = layer.revision == Some(Revision::fixed(1, 0)) || match entry {
+                Some(entry) if entry.image.is_none() => true,
+                entry => {
+                    let icon = entry.and_then(|entry| entry.image.clone())
+                        .unwrap_or_else(|| home.asset("icons/game-library.png"));
+                    home.art(&icon).is_some()
+                }
+            };
             if let Err(error) = layer.upload(Revision::fixed(u64::from(art_ready), 0), |cr| {
                 cr.translate(2.0, 2.0);
                 cr.scale(f64::from(side) / base, f64::from(side) / base);
+                let entry = home.carousel_entry(index).cloned();
                 home.paint_tile_body(cr, Rect(0.0, 0.0, base, base), entry.as_ref(), 0.0)
             }) {
                 tracing::warn!(%error, "Could not paint carousel tile");
@@ -1185,11 +1228,10 @@ impl Scene {
             0.0,
             |cr| {
                 for (index, rect, ring) in focus_tiles {
-                    let entry = home.carousel_entry(index).cloned();
-                    if entry.is_none() {
+                    if home.carousel_entry(index).is_none() {
                         home.paint_tile_body(cr, rect, None, ring)?;
                     }
-                    home.paint_tile_focus(cr, rect, entry.as_ref(), ring, phase)?;
+                    home.paint_tile_focus(cr, rect, home.carousel_entry(index), ring, phase)?;
                 }
                 Ok(())
             },
@@ -1202,8 +1244,35 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smithay::backend::renderer::{element::Element, pixman::PixmanRenderer};
+    use smithay::{backend::renderer::{element::Element, pixman::PixmanRenderer}, input::keyboard::Keysym};
     use std::time::Duration;
+
+    #[test]
+    fn welcome_focus_reuses_card_pixels_until_the_data_changes() {
+        let mut home = Home::new();
+        home.intro.done = true;
+        home.intro.notices = false;
+        let now = Instant::now();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let mut cards = |home: &mut Home| {
+            let mut scene = std::mem::take(&mut home.scene);
+            let layers = scene.render(home, &mut renderer, (1280, 800), 1., now, "18:48", 0);
+            let size = scene.welcome_cards.as_ref().unwrap().raster;
+            home.scene = scene;
+            let layer = layers.iter().find(|layer| layer.geometry(1.0.into()).size == size.into()).unwrap();
+            (layer.id().clone(), layer.current_commit())
+        };
+        let first = cards(&mut home);
+        home.press(Keysym::Down);
+        assert_eq!(first, cards(&mut home));
+        home.press(Keysym::Right);
+        assert_eq!(first, cards(&mut home));
+        home.update_controller(1, Some(73));
+        let updated = cards(&mut home);
+        assert_ne!(first, updated);
+        home.update_controller(1, Some(73));
+        assert_eq!(updated, cards(&mut home));
+    }
 
     #[test]
     fn greeter_entry_shows_the_welcome_wallpaper_before_the_controls() {

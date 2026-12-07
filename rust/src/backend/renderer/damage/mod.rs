@@ -140,13 +140,11 @@ impl ElementInstanceState {
         geometry: Rectangle<i32, Physical>,
         transform: Transform,
         alpha: f32,
-        z_index: usize,
     ) -> bool {
         self.last_src == src
             && self.last_geometry == geometry
             && self.last_transform == transform
             && self.last_alpha == alpha
-            && self.last_z_index == z_index
     }
 }
 
@@ -154,22 +152,8 @@ impl ElementInstanceState {
 struct ElementState {
     last_commit: CommitCounter,
     last_instances: SmallVec<[ElementInstanceState; 1]>,
-}
-
-impl ElementState {
-    #[inline]
-    fn instance_matches(
-        &self,
-        src: Rectangle<f64, BufferCoords>,
-        geometry: Rectangle<i32, Physical>,
-        transform: Transform,
-        alpha: f32,
-        z_index: usize,
-    ) -> bool {
-        self.last_instances
-            .iter()
-            .any(|instance| instance.matches(src, geometry, transform, alpha, z_index))
-    }
+    // Cursor used to match repeated instances in front-to-back order during a damage pass.
+    matched_instances: usize,
 }
 
 #[derive(Debug, Default)]
@@ -605,55 +589,37 @@ impl OutputDamageTracker {
             &mut element_visible_area_workhouse,
         );
 
-        // add the damage for elements gone that are not covered an opaque region
-        let elements_gone = self.last_state.elements.iter().filter(|(id, _)| {
-            element_render_states
-                .states
-                .get(id)
-                .map(|state| state.presentation_state == RenderElementPresentationState::Skipped)
-                .unwrap_or(true)
-        });
-
-        for (_, state) in elements_gone {
-            self.damage.extend(
-                state
-                    .last_instances
-                    .iter()
-                    .filter_map(|i| i.last_geometry.intersection(output_geo)),
-            );
+        // Inserting a cursor, title or highlight can shift the numeric z-index of
+        // every layer beneath it without changing their relative stacking order.
+        // A pair that really crossed always has a later element whose previous
+        // index is below the maximum seen so far. Repainting that element covers
+        // their overlap. Match repeated IDs by occurrence, including removals.
+        for state in self.last_state.elements.values_mut() {
+            state.matched_instances = 0;
         }
-
-        // if the element has been moved or it's alpha or z index changed, damage it
-        for (z_index, element) in render_elements.iter().enumerate() {
-            let element_src = element.src();
-            let element_geometry = element.geometry(output_scale);
-            let element_transform = element.transform();
-            let element_alpha = element.alpha();
-            let element_last_state = self.last_state.elements.get(element.id());
-
-            if element_last_state
-                .map(|s| {
-                    !s.instance_matches(
-                        element_src,
-                        element_geometry,
-                        element_transform,
-                        element_alpha,
-                        z_index,
-                    )
-                })
-                .unwrap_or(true)
-            {
-                if let Some(intersection) = element_geometry.intersection(output_geo) {
-                    self.damage.push(intersection);
+        let mut highest_previous_index = 0;
+        for element in render_elements.iter() {
+            let geometry = element.geometry(output_scale);
+            let previous = self.last_state.elements.get_mut(element.id()).and_then(|state| {
+                let previous = state.last_instances.get(state.matched_instances);
+                state.matched_instances += 1;
+                previous
+            });
+            if let Some(instance) = previous {
+                let crossed = instance.last_z_index < highest_previous_index;
+                highest_previous_index = highest_previous_index.max(instance.last_z_index);
+                if !crossed && instance.matches(element.src(), geometry, element.transform(), element.alpha())
+                {
+                    continue;
                 }
-                if let Some(state) = element_last_state {
-                    self.damage.extend(
-                        state
-                            .last_instances
-                            .iter()
-                            .filter_map(|i| i.last_geometry.intersection(output_geo)),
-                    );
-                }
+                self.damage
+                    .extend(instance.last_geometry.intersection(output_geo));
+            }
+            self.damage.extend(geometry.intersection(output_geo));
+        }
+        for state in self.last_state.elements.values() {
+            for missing in state.last_instances.iter().skip(state.matched_instances) {
+                self.damage.extend(missing.last_geometry.intersection(output_geo));
             }
         }
 
@@ -758,6 +724,7 @@ impl OutputDamageTracker {
                             id.clone(),
                             ElementState {
                                 last_commit: current_commit,
+                                matched_instances: 0,
                                 last_instances: smallvec![ElementInstanceState {
                                     last_src: elem_src,
                                     last_geometry: elem_geometry,
@@ -784,5 +751,81 @@ impl OutputDamageTracker {
         self.last_state.clear_color = clear_color;
 
         element_render_states
+    }
+}
+
+#[cfg(all(test, feature = "renderer_pixman"))]
+mod tests {
+    use super::*;
+    use crate::backend::{
+        allocator::Fourcc,
+        renderer::{
+            element::{
+                solid::{SolidColorBuffer, SolidColorRenderElement},
+                Kind,
+            },
+            pixman::PixmanRenderer,
+            Bind, ExportMem, Offscreen,
+        },
+    };
+
+    #[test]
+    fn stacking_changes_match_full_repaints_across_buffer_ages() {
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let size = (96, 64);
+        let background = SolidColorBuffer::new(size, [0.1, 0.2, 0.4, 1.0]);
+        let red = SolidColorBuffer::new((32, 28), [0.5, 0.0, 0.0, 0.5]);
+        let green = SolidColorBuffer::new((30, 20), [0.0, 0.5, 0.0, 0.5]);
+        let at = |buf, x, y| SolidColorRenderElement::from_buffer(buf, (x, y), 1., 1., Kind::Unspecified);
+        let a = at(&red, 9, 7);
+        let b = at(&green, 23, 11);
+        let repeat = at(&red, 56, 31);
+        let wall = at(&background, 0, 0);
+        let stacks = [
+            vec![&wall],
+            vec![&a, &wall],
+            vec![&b, &a, &wall],
+            vec![&a, &b, &wall],
+            vec![&a, &b, &repeat, &wall],
+            vec![&repeat, &b, &wall],
+            vec![&wall, &b],
+            vec![&a, &wall],
+            vec![&wall],
+        ];
+        for buffers in 1..=3 {
+            let mut tracker = OutputDamageTracker::new(size, 1., Transform::Normal);
+            let mut targets: Vec<_> = (0..buffers)
+                .map(|_| renderer.create_buffer(Fourcc::Argb8888, size.into()).unwrap())
+                .collect();
+            let mut reference = renderer.create_buffer(Fourcc::Argb8888, size.into()).unwrap();
+            for (i, stack) in stacks.iter().cycle().take(stacks.len() * 2).enumerate() {
+                let layers: Vec<_> = stack.iter().map(|e| (**e).clone()).collect();
+                let mut draw = |tracker: &mut OutputDamageTracker, target: &mut _, age: usize| {
+                    let mut fb = renderer.bind(target).unwrap();
+                    let result = tracker
+                        .render_output(&mut renderer, &mut fb, age, &layers, [0., 0., 0., 1.])
+                        .unwrap();
+                    if i == 1 && age == 1 {
+                        let damage = result.damage.unwrap();
+                        assert!(
+                            damage.iter().all(|r| !r.contains((90, 59))),
+                            "the unchanged wallpaper was damaged"
+                        );
+                    }
+                    let copy = renderer
+                        .copy_framebuffer(&fb, Rectangle::from_size(size.into()), Fourcc::Argb8888)
+                        .unwrap();
+                    renderer.map_texture(&copy).unwrap().to_vec()
+                };
+                let age = if i < buffers { 0 } else { buffers };
+                let actual = draw(&mut tracker, &mut targets[i % buffers], age);
+                let expected = draw(
+                    &mut OutputDamageTracker::new(size, 1., Transform::Normal),
+                    &mut reference,
+                    0,
+                );
+                assert!(actual == expected, "frame {i}, buffer age {age}");
+            }
+        }
     }
 }

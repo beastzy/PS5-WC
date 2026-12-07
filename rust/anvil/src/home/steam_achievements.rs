@@ -1,8 +1,9 @@
 //! Read Steam's local achievement cache for the selected account.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::File,
     io::Read,
+    os::unix::fs::MetadataExt,
     path::Path,
 };
 
@@ -120,20 +121,14 @@ fn timed_unlocks(stat: &Fields<'_>) -> Option<u32> {
     })
 }
 
-fn game_progress(dir: &Path, account: u32, app: u32) -> Option<GameProgress> {
-    let schema = read_cache(&dir.join(format!("UserGameStatsSchema_{app}.bin")));
-    let schema = schema
-        .as_deref()
-        .and_then(|mut bytes| fields(&mut bytes, 32));
+fn game_progress(app: u32, schema: Option<&[u8]>, cached: Option<&[u8]>) -> Option<GameProgress> {
+    let schema = schema.and_then(|mut bytes| fields(&mut bytes, 32));
     let app_key = app.to_string();
     let stats = schema
         .as_ref()
         .and_then(|schema| object(schema, &app_key))
         .and_then(|app| object(app, "stats"));
-    let cached = read_cache(&dir.join(format!("UserGameStats_{account}_{app}.bin")));
-    let cached = cached
-        .as_deref()
-        .and_then(|mut bytes| fields(&mut bytes, 32));
+    let cached = cached.and_then(|mut bytes| fields(&mut bytes, 32));
     let cache = cached.as_ref().and_then(|cached| object(cached, "cache"));
 
     if let Some(stats) = stats {
@@ -176,26 +171,97 @@ fn game_progress(dir: &Path, account: u32, app: u32) -> Option<GameProgress> {
     })
 }
 
-pub(super) fn read(steam: &Path, account: u32) -> BTreeMap<u32, GameProgress> {
-    let dir = steam.join("appcache/stats");
-    let prefix = format!("UserGameStats_{account}_");
-    let Some(files) = std::fs::read_dir(&dir).ok() else {
-        return BTreeMap::new();
-    };
-    let apps: BTreeSet<u32> = files
-        .flatten()
-        .filter_map(|entry| {
+// Steam updates these files in place or replaces them. Keep only the counts
+// between polls, so unchanged schemas never need to be read or decoded again.
+#[derive(Default, PartialEq, Eq)]
+struct StatsFiles {
+    schema: Option<FileStamp>,
+    player: Option<FileStamp>,
+}
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+#[derive(Default)]
+pub(super) struct AchievementCache {
+    account: Option<u32>,
+    games: BTreeMap<u32, (StatsFiles, Option<GameProgress>)>,
+}
+
+impl AchievementCache {
+    pub(super) fn read(&mut self, steam: &Path, account: u32) -> BTreeMap<u32, GameProgress> {
+        if self.account != Some(account) {
+            self.account = Some(account);
+            self.games.clear();
+        }
+        let dir = steam.join("appcache/stats");
+        let prefix = format!("UserGameStats_{account}_");
+        let mut files = BTreeMap::<u32, StatsFiles>::new();
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let filename = entry.file_name();
-            let name = filename.to_str()?.strip_suffix(".bin")?;
-            name.strip_prefix("UserGameStatsSchema_")
-                .or_else(|| name.strip_prefix(&prefix))?
-                .parse()
-                .ok()
-        })
-        .collect();
-    apps.into_iter()
-        .filter_map(|app| Some((app, game_progress(&dir, account, app)?)))
-        .collect()
+            let Some(name) = filename.to_str().and_then(|s| s.strip_suffix(".bin")) else {
+                continue;
+            };
+            let (id, schema) = if let Some(id) = name.strip_prefix("UserGameStatsSchema_") {
+                (id, true)
+            } else if let Some(id) = name.strip_prefix(&prefix) {
+                (id, false)
+            } else {
+                continue;
+            };
+            let Ok(app) = id.parse::<u32>() else { continue };
+            let Ok(meta) = std::fs::metadata(entry.path()) else {
+                continue;
+            };
+            let stamp = FileStamp {
+                device: meta.dev(),
+                inode: meta.ino(),
+                size: meta.len(),
+                modified: (meta.mtime(), meta.mtime_nsec()),
+                changed: (meta.ctime(), meta.ctime_nsec()),
+            };
+            let pair = files.entry(app).or_default();
+            if schema {
+                pair.schema = Some(stamp)
+            } else {
+                pair.player = Some(stamp)
+            }
+        }
+        self.games.retain(|id, _| files.contains_key(id));
+        let mut results = BTreeMap::new();
+        for (app, pair) in files {
+            let progress = if let Some((_, progress)) = self.games.get(&app).filter(|(old, _)| *old == pair) {
+                *progress
+            } else {
+                let schema = pair
+                    .schema
+                    .as_ref()
+                    .and_then(|_| read_cache(&dir.join(format!("UserGameStatsSchema_{app}.bin"))));
+                let player = pair
+                    .player
+                    .as_ref()
+                    .and_then(|_| read_cache(&dir.join(format!("{prefix}{app}.bin"))));
+                let progress = game_progress(app, schema.as_deref(), player.as_deref());
+                // Retry a file that disappeared or could not be read during this poll.
+                if pair.schema.is_some() == schema.is_some() && pair.player.is_some() == player.is_some() {
+                    self.games.insert(app, (pair, progress));
+                } else {
+                    self.games.remove(&app);
+                }
+                progress
+            };
+            if let Some(progress) = progress {
+                results.insert(app, progress);
+            }
+        }
+        results
+    }
 }
 
 #[cfg(test)]
@@ -225,8 +291,10 @@ mod tests {
         std::fs::write(dir.join("UserGameStats_2_43.bin"), stats).unwrap();
         std::fs::write(dir.join("UserGameStats_1_44.bin"), stats).unwrap();
 
+        let mut cache = AchievementCache::default();
+        let first = cache.read(&steam, 1);
         assert_eq!(
-            read(&steam, 1),
+            first,
             BTreeMap::from([
                 (
                     42,
@@ -251,6 +319,18 @@ mod tests {
                 ),
             ])
         );
+        assert_eq!(cache.read(&steam, 1), first);
+        let replacement = dir.join("replacement");
+        let mut updated = stats.to_vec();
+        let unlock_mask = updated.iter().position(|&byte| byte == 3).unwrap();
+        updated[unlock_mask] = 0;
+        std::fs::write(&replacement, updated).unwrap();
+        std::fs::rename(replacement, dir.join("UserGameStats_1_42.bin")).unwrap();
+        assert_eq!(cache.read(&steam, 1)[&42].unlocked, Some(0));
+        std::fs::remove_file(dir.join("UserGameStats_1_42.bin")).unwrap();
+        assert_eq!(cache.read(&steam, 1)[&42].unlocked, None);
+        assert_eq!(cache.read(&steam, 2)[&43].unlocked, Some(2));
+        assert!(!cache.read(&steam, 2).contains_key(&44));
         std::fs::remove_dir_all(steam).unwrap();
     }
 }

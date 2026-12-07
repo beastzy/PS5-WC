@@ -2,7 +2,7 @@
 use super::{
     bounded, image,
     native::{label, Align},
-    steam_achievements::GameProgress,
+    steam_achievements::{AchievementCache, GameProgress},
     visual::{paint_hub_panel, Layout, Rect},
     Entry, Home, HomeAction, Overlay, Page,
 };
@@ -198,13 +198,14 @@ pub(super) fn install<B: Backend + 'static>(state: &mut AnvilState<B>) {
         });
     std::thread::spawn(move || {
         let steam = super::steam_directory();
+        let mut achievements = AchievementCache::default();
         for request in jobs {
             let update = match request {
                 Request::Game(id) => {
                     let minutes = steam.as_deref().and_then(|path| steam_minutes(path, &id));
                     Update::Game(id, minutes)
                 }
-                Request::Welcome => Update::Welcome(welcome_snapshot(steam.as_deref())),
+                Request::Welcome => Update::Welcome(welcome_snapshot(steam.as_deref(), &mut achievements)),
             };
             if send.send(update).is_err() {
                 break;
@@ -226,12 +227,12 @@ struct WelcomeSnapshot {
     recent: Option<(String, u64)>,
 }
 
-fn welcome_snapshot(steam: Option<&std::path::Path>) -> WelcomeSnapshot {
+fn welcome_snapshot(steam: Option<&std::path::Path>, cache: &mut AchievementCache) -> WelcomeSnapshot {
     let account = steam.and_then(steam_account);
     WelcomeSnapshot {
         achievements: steam
             .zip(account)
-            .map(|(steam, account)| super::steam_achievements::read(steam, account))
+            .map(|(steam, account)| cache.read(steam, account))
             .unwrap_or_default(),
         downloads: steam.map(downloads),
         recent: steam.zip(account).and_then(|(steam, account)| {
@@ -465,12 +466,13 @@ impl Home {
         self.hubs.achievements = snapshot.achievements;
         self.hubs.downloads = snapshot.downloads;
         self.hubs.recent = snapshot.recent;
+        self.scene.invalidate_welcome_cards();
         true
     }
 
     pub(super) fn load_welcome_preview(&mut self) {
         let steam = super::steam_directory();
-        self.apply_welcome_snapshot(welcome_snapshot(steam.as_deref()));
+        self.apply_welcome_snapshot(welcome_snapshot(steam.as_deref(), &mut AchievementCache::default()));
         self.update_media(crate::capture::media_library(&self.root));
     }
 
@@ -496,6 +498,7 @@ impl Home {
             .find(|item| !item.video)
             .map(|item| item.path.clone());
         self.hubs.media = media;
+        self.scene.invalidate_welcome_cards();
         if let (Some(path), Some(View::Gallery(group))) = (selected, self.hubs.view()) {
             let row = self
                 .hubs
@@ -999,6 +1002,8 @@ impl Home {
                 }
                 if !self.save_hubs() {
                     (self.hubs.widgets, self.hubs.theme) = old;
+                } else if self.hubs.widgets != old.0 {
+                    self.scene.invalidate_welcome_cards();
                 }
             }
             View::Displays => {
@@ -1349,7 +1354,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            welcome_snapshot(Some(&root)).recent,
+            welcome_snapshot(Some(&root), &mut AchievementCache::default()).recent,
             Some(("42".into(), 125))
         );
         assert_eq!(steam_minutes(&root, "42"), Some(125));
@@ -1645,6 +1650,7 @@ impl Home {
                     .welcome_achievement_game()
                     .map_or("", |entry| entry.id.as_str());
                 self.hubs.welcome_achievement = self.next_achievement_game(current);
+                self.scene.invalidate_welcome_cards();
                 self.changed();
             }
             Some(WelcomeCard::Captures) => self.open_gallery(),
@@ -1794,6 +1800,30 @@ impl Home {
         Ok(())
     }
 
+    fn recent_artwork(&self) -> Option<&std::path::Path> {
+        let (id, _) = self.hubs.recent.as_ref()?;
+        let entry = self.library.games.iter().find(|entry| &entry.id == id)?;
+        entry.hero.as_deref().or(entry.image.as_deref())
+    }
+
+    pub(super) fn welcome_uses_art(&self, path: &std::path::Path) -> bool {
+        self.last_capture.as_deref() == Some(path)
+            || self.welcome_achievement_game().and_then(|game| game.logo.as_deref()) == Some(path)
+            || self.recent_artwork() == Some(path)
+    }
+
+    pub(super) fn welcome_focus_rect(&self, layout: Layout) -> Option<(usize, Rect)> {
+        let index = self.hubs.welcome_focus?;
+        let count = self.welcome_cards().count();
+        (index < count).then(|| (index, welcome_rect(layout, index, count)))
+    }
+
+    pub(super) fn paint_welcome_focus(&self, cr: &Context, rect: Rect) -> Result<(), cairo::Error> {
+        let Rect(x, y, w, h) = rect;
+        super::focus_sheen::mark(cr, rect, 25.);
+        self.focus_ring(cr, Rect(x - 5., y - 5., w + 10., h + 10.), 30., 4., 1.)
+    }
+
     pub(super) fn paint_welcome_cards(
         &mut self,
         cr: &Context,
@@ -1805,13 +1835,7 @@ impl Home {
             let Rect(x, y, w, h) = welcome_rect(layout, index, count);
             let accent = card.accent();
             let artwork = match card {
-                WelcomeCard::Recent => self.hubs.recent.as_ref().and_then(|(id, _)| {
-                    self.library
-                        .games
-                        .iter()
-                        .find(|entry| &entry.id == id)
-                        .and_then(|entry| entry.hero.clone().or_else(|| entry.image.clone()))
-                }),
+                WelcomeCard::Recent => self.recent_artwork().map(PathBuf::from),
                 WelcomeCard::Captures => self.last_capture.clone(),
                 _ => None,
             };
@@ -1840,16 +1864,6 @@ impl Home {
                 paint_card_icon(cr, card, right, top, size)?;
             }
             cr.restore()?;
-            if self.hubs.welcome_focus == Some(index) {
-                super::focus_sheen::mark(cr, Rect(x, y, w, h), 25.);
-                self.focus_ring(
-                    cr,
-                    Rect(x - 5.0, y - 5.0, w + 10.0, h + 10.0),
-                    30.0,
-                    4.0,
-                    1.0,
-                )?;
-            }
             let icon_size = layout.y(40.0);
             cr.set_source_rgb(accent.0, accent.1, accent.2);
             paint_card_icon(cr, card, x + 32.0, y + layout.y(31.0), icon_size)?;

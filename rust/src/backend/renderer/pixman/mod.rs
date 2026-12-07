@@ -589,7 +589,9 @@ impl Frame for PixmanFrame<'_, '_> {
             };
 
             src_image.set_filter(filter, &[])?;
-            src_image.set_repeat(Repeat::None);
+            // Match GLES clamp-to-edge sampling. Bilinear filtering at fractional
+            // scales must not mix transparent pixels into an opaque texture edge.
+            src_image.set_repeat(Repeat::Pad);
 
             let has_alpha = DrmFourcc::try_from(src_image.format())
                 .ok()
@@ -1276,5 +1278,29 @@ impl Bind<Image<'static, 'static>> for PixmanRenderer {
         });
 
         Some(RENDER_BUFFER_FORMATS.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fractional_upscaling_preserves_opaque_texture_edges() {
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let format = DrmFourcc::Argb8888;
+        let texture = renderer.import_memory(&[255; 16], format, (2, 2).into(), false).unwrap();
+        let size = (5, 5);
+        let mut buffer = renderer.create_buffer(format, size.into()).unwrap();
+        let mut target = renderer.bind(&mut buffer).unwrap();
+        let bounds = Rectangle::from_size(size.into());
+        let mut frame = renderer.render(&mut target, size.into(), Transform::Normal).unwrap();
+        frame.clear([0.; 4].into(), &[bounds]).unwrap();
+        frame.render_texture_from_to(
+            &texture, Rectangle::from_size((2., 2.).into()), bounds, &[bounds], &[], Transform::Normal, 1.,
+        ).unwrap();
+        frame.finish().unwrap().wait().unwrap();
+        let copy = renderer.copy_framebuffer(&target, Rectangle::from_size(size.into()), format).unwrap();
+        assert!(renderer.map_texture(&copy).unwrap().iter().all(|&byte| byte == 255));
     }
 }

@@ -576,6 +576,7 @@ impl Home {
 
     pub(crate) fn restore_screenshot(&mut self, path: PathBuf) {
         self.last_capture = Some(path);
+        self.scene.invalidate_welcome_cards();
         self.changed();
     }
 
@@ -856,6 +857,7 @@ impl Home {
         let just_connected = connected && !self.status.controller;
         self.status.controller = connected;
         self.status.battery = battery;
+        self.scene.invalidate_welcome_cards();
         self.status.revision = self.status.revision.wrapping_add(1);
         if just_connected && self.intro.notices {
             self.record_notification("Controller connected");
@@ -1509,8 +1511,9 @@ impl Home {
     }
 
     fn track_media_art(&mut self, path: &Path) {
-        if !path.starts_with(self.root.join("state/screenshots"))
-            && !path.starts_with(self.root.join("state/recordings"))
+        let Ok(relative) = path.strip_prefix(&self.root) else { return };
+        if !(relative.starts_with("state/screenshots") || relative.starts_with("state/recordings"))
+            || self.media_art.back().is_some_and(|last| last == path)
         {
             return;
         }
@@ -1780,6 +1783,9 @@ pub(crate) fn install_runtime<B: Backend + 'static>(state: &mut AnvilState<B>, a
         if let Event::Msg((path, image)) = event {
             state.home.queued_art.remove(&path);
             let surface = image.map(cairo::ImageSurfaceDataOwned::into_inner);
+            if surface.is_some() && state.home.welcome_uses_art(&path) {
+                state.home.scene.invalidate_welcome_cards();
+            }
             state.home.track_media_art(&path);
             state.home.art.insert(path, surface);
             state.home.art_revision = state.home.art_revision.wrapping_add(1);

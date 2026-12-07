@@ -350,7 +350,11 @@ impl Home {
 
         self.paint_carousel(cr, layout, now, entrance)?;
         if self.welcome_selected() {
-            return self.paint_welcome_cards(cr, layout);
+            self.paint_welcome_cards(cr, layout)?;
+            if let Some((_, rect)) = self.welcome_focus_rect(layout) {
+                self.paint_welcome_focus(cr, rect)?;
+            }
+            return Ok(());
         }
         self.paint_info(cr, layout)?;
         if let Some(progress) = self.carousel_achievement_progress() {
@@ -405,6 +409,7 @@ impl Home {
             ^ (self.menu_weight as u64) << 32
             ^ (self.page as u64) << 11
             ^ (self.header_focus.map_or(0, |item| item as u64 + 1)) << 5
+            ^ (u64::from(self.library.open) << 3)
             ^ (u64::from(self.high_contrast) << 4)
             ^ self.art_revision.rotate_left(23)
     }

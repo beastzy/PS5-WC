@@ -322,6 +322,7 @@ Rectangle {
         settledOpacity: !root.profilesReady ? 0
                         : startup.playingBackdrop ? startup.fade(13.35, 17.68) : 1
         elapsed: startup.playingBackdrop ? startup.elapsed : startup.backdropEnd
+        prepareIntroDust: root.profilesReady && startup.playingBackdrop
         idleMotion: root.profilesReady && !startup.playingBackdrop && !root.loginComplete
                     && root.Window.window !== null && root.Window.window.visible
     }
