@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use cairo::{Context, Extend, LinearGradient, RadialGradient};
+use cairo::{Context, Extend, LinearGradient};
 use smithay::input::keyboard::Keysym;
 
 use super::{
@@ -148,6 +148,10 @@ impl Layout {
             self.y(1615.0)
         }
     }
+
+    pub(super) fn control_scrim_top(self) -> f64 {
+        self.control_top(false) - self.y(80.0)
+    }
 }
 
 impl Home {
@@ -265,26 +269,18 @@ impl Home {
         cr: &Context,
         layout: Layout,
     ) -> Result<(), cairo::Error> {
-        let dim = LinearGradient::new(0.0, 0.0, 0.0, layout.height);
-        dim.add_color_stop_rgba(0.0, 0.006, 0.008, 0.012, 0.30);
-        dim.add_color_stop_rgba(1.0, 0.006, 0.008, 0.012, 0.78);
-        cr.set_source(&dim)?;
-        cr.paint()?;
-
-        let (x, y) = (DESIGN_WIDTH / 2.0, layout.height / 2.0);
-        let vignette = RadialGradient::new(
-            x,
-            y,
-            DESIGN_WIDTH.min(layout.height) * 0.12,
-            x,
-            y,
-            x.hypot(y),
-        );
-        vignette.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
-        vignette.add_color_stop_rgba(0.55, 0.0, 0.0, 0.0, 0.08);
-        vignette.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.55);
-        cr.set_source(&vignette)?;
-        cr.paint()
+        let top = layout.control_scrim_top();
+        let height = layout.height - top;
+        let dock = (layout.control_top(false) - top) / height;
+        let gradient = LinearGradient::new(0.0, top, 0.0, layout.height);
+        gradient.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+        gradient.add_color_stop_rgba(dock * 0.22, 0.0, 0.0, 0.0, 0.12);
+        gradient.add_color_stop_rgba(dock * 0.78, 0.0, 0.0, 0.0, 0.84);
+        gradient.add_color_stop_rgba(dock, 0.0, 0.0, 0.0, 0.96);
+        gradient.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
+        cr.set_source(&gradient)?;
+        cr.rectangle(0.0, top, DESIGN_WIDTH, height);
+        cr.fill()
     }
 
     pub(super) fn paint_control(
