@@ -15,6 +15,7 @@ use super::{
 
 pub(super) const DESIGN_WIDTH: f64 = 2880.0;
 pub(super) const DESIGN_HEIGHT: f64 = 1800.0;
+pub(super) const HOME_CONTENT_LIFT: f64 = 24.0;
 pub(super) const WARM_GRADIENT: &str = "ui/settings_startup_gradient.png";
 pub(super) const WELCOME_DURATION: f64 = 6.0;
 pub(super) const ENTRANCE_DURATION: f64 = 1.7;
@@ -280,8 +281,12 @@ impl Layout {
     pub(super) fn buttons(self, center: f64) -> (Rect, Rect) {
         let height = self.y(125.0);
         let x = center - (575.0 + 30.0 + height) / 2.0;
-        let y = self.y(1560.0);
+        let y = self.home_controls_bottom() - height;
         (Rect(x, y, 575.0, height), Rect(x + 605.0, y, height, height))
+    }
+
+    pub(super) fn home_controls_bottom(self) -> f64 {
+        self.y(1685.0 - HOME_CONTENT_LIFT)
     }
 
     pub(super) fn category(self, index: usize) -> Rect {
@@ -484,7 +489,7 @@ impl Home {
             more.3 / 2.0,
             if more_focused { (1.0, 1.0, 1.0, 1.0) } else { muted },
         )?;
-        let baseline = layout.y(1640.0);
+        let baseline = action.1 + action.3 * 0.64;
         label(
             cr,
             if running { "Continue" } else if game { "Play" } else { "Open" },

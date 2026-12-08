@@ -119,6 +119,7 @@ const POWER_ACTIONS: [&str; 4] = ["Log Out", "Shut Down", "Suspend", "Cancel"];
 const CONTROL_CENTER_Y: f64 = 1732.5;
 const CONTROL_ICON_SCALE: f64 = 0.75;
 const CONTROL_FOCUS_RADIUS: f64 = 53.4 * CONTROL_ICON_SCALE;
+const CONTROL_SCRIM_HEIGHT: f64 = 110.0 * 1.15;
 
 impl Layout {
     fn control_center(self, index: usize) -> (f64, f64) {
@@ -154,8 +155,7 @@ impl Layout {
     }
 
     pub(super) fn control_scrim_top(self) -> f64 {
-        // Home's action buttons and achievement summary end at 1685.
-        self.y(1690.0)
+        self.height - self.y(CONTROL_SCRIM_HEIGHT)
     }
 }
 
@@ -276,7 +276,7 @@ impl Home {
     ) -> Result<(), cairo::Error> {
         let top = layout.control_scrim_top();
         let height = layout.height - top;
-        let dock = (layout.y(1711.0) - top) / height;
+        let dock = layout.y(21.0) / height;
         let gradient = LinearGradient::new(0.0, top, 0.0, layout.height);
         gradient.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
         gradient.add_color_stop_rgba(dock * 0.22, 0.0, 0.0, 0.0, 0.12);

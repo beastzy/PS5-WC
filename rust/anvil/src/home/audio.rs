@@ -4,9 +4,13 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr::{self, NonNull},
-    sync::mpsc::{self, RecvTimeoutError, Sender},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError, Sender},
+        Arc,
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -54,10 +58,13 @@ impl Cue {
 }
 
 #[derive(Debug)]
-pub(super) struct Audio(Sender<Message>);
+pub(super) struct Audio {
+    sender: Sender<Message>,
+    ready: Arc<AtomicBool>,
+}
 
 enum Message {
-    Cue(Cue),
+    Cue(Cue, Instant),
     Music(bool),
 }
 
@@ -65,16 +72,22 @@ impl Audio {
     pub(super) fn start(root: &Path) -> Self {
         let (send, receive) = mpsc::channel();
         let sfx = root.join("assets/sfx");
-        thread::spawn(move || run(sfx, receive));
-        Self(send)
+        let ready = Arc::new(AtomicBool::new(false));
+        let worker_ready = ready.clone();
+        thread::spawn(move || run(sfx, receive, worker_ready));
+        Self { sender: send, ready }
     }
 
     pub(super) fn cue(&self, cue: Cue) {
-        let _ = self.0.send(Message::Cue(cue));
+        let _ = self.sender.send(Message::Cue(cue, Instant::now()));
     }
 
     pub(super) fn music(&self, enabled: bool) {
-        let _ = self.0.send(Message::Music(enabled));
+        let _ = self.sender.send(Message::Music(enabled));
+    }
+
+    pub(super) fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
     }
 }
 
@@ -239,7 +252,13 @@ struct Effect {
     gain: f32,
 }
 
-fn run(root: PathBuf, receiver: mpsc::Receiver<Message>) {
+impl Effect {
+    fn bind(&self, device: &Device) -> Option<Stream> {
+        Stream::new(&self.spec, self.gain).filter(|stream| stream.bind(device))
+    }
+}
+
+fn run(root: PathBuf, receiver: mpsc::Receiver<Message>, ready: Arc<AtomicBool>) {
     let mut theme = Track::open(&root.join("PS5_Home_Menu.mp3"));
     let effects: HashMap<_, _> = Cue::ALL
         .into_iter()
@@ -289,10 +308,11 @@ fn run(root: PathBuf, receiver: mpsc::Receiver<Message>) {
         (track.info.sample_rate as usize / 8).max(1) * track.info.channels as usize
     });
     let mut samples = vec![0.0; chunk];
-    let mut next_device_attempt = std::time::Instant::now();
+    let mut next_device_attempt = Instant::now();
+    let mut attempts = 0;
     loop {
         let timeout = if device.is_none() {
-            Some(next_device_attempt.saturating_duration_since(std::time::Instant::now()))
+            Some(next_device_attempt.saturating_duration_since(Instant::now()))
         } else if requested && music.is_some() {
             Some(Duration::from_millis(60))
         } else {
@@ -311,14 +331,21 @@ fn run(root: PathBuf, receiver: mpsc::Receiver<Message>) {
         };
         match message {
             Some(Message::Music(enabled)) => requested = enabled,
-            Some(Message::Cue(cue)) => pending.push(cue),
+            Some(Message::Cue(cue, requested_at)) => pending.push((cue, requested_at)),
             None => (),
         }
-        if device.is_none() && std::time::Instant::now() >= next_device_attempt {
+        if device.is_none() && Instant::now() >= next_device_attempt {
             device = Device::open();
-            next_device_attempt = std::time::Instant::now() + Duration::from_millis(750);
-            if device.is_some() {
+            attempts += 1;
+            next_device_attempt = Instant::now() + Duration::from_millis(if attempts < 4 { 100 } else { 750 });
+            if let Some(device) = &device {
                 music = theme.as_ref().and_then(|track| Stream::new(&track.spec(), 0.25));
+                for cue in [Cue::Home, Cue::Peripherals] {
+                    if let Some(stream) = effects.get(&cue).and_then(|effect| effect.bind(device)) {
+                        streams.insert(cue, stream);
+                    }
+                }
+                ready.store(true, Ordering::Release);
                 tracing::debug!("Console DE audio mixer ready");
             }
         }
@@ -329,14 +356,17 @@ fn run(root: PathBuf, receiver: mpsc::Receiver<Message>) {
             }
             continue;
         };
-        for cue in pending.drain(..) {
+        for (cue, requested_at) in pending.drain(..) {
+            if matches!(cue, Cue::Home | Cue::Peripherals)
+                && requested_at.elapsed() > Duration::from_millis(250)
+            {
+                continue;
+            }
             let Some(effect) = effects.get(&cue) else {
                 continue;
             };
             if let std::collections::hash_map::Entry::Vacant(entry) = streams.entry(cue) {
-                if let Some(stream) =
-                    Stream::new(&effect.spec, effect.gain).filter(|stream| stream.bind(device))
-                {
+                if let Some(stream) = effect.bind(device) {
                     entry.insert(stream);
                 }
             }

@@ -709,7 +709,7 @@ impl Scene {
                 logo,
             };
             let slot = lru(&mut self.details_cache, key, 4);
-            let bounds = output.region(left, top, right, layout.y(1690.0));
+            let bounds = output.region(left, top, right, layout.home_controls_bottom() + layout.y(5.0));
             output.add(
                 &mut elements,
                 renderer,
@@ -1284,6 +1284,7 @@ mod tests {
         let mut home = Home::new_before_catalog();
         home.intro.done = false;
         home.intro.greeter_entrance = true;
+        home.do_not_disturb = false;
         let output = Output::new("test".into(), PhysicalProperties {
             size: (300, 190).into(), subpixel: Subpixel::Unknown, make: String::new(), model: String::new(),
         });
@@ -1307,10 +1308,15 @@ mod tests {
         assert!(carousel.len() > 1);
         assert_eq!(carousel.last().unwrap().id(), wallpaper_only[0].id());
         assert!(home.intro.home_cue);
-        let with_cards = at(&mut home, ready + Duration::from_millis(2600));
-        assert!(with_cards.len() > carousel.len());
-        assert_eq!(with_cards.last().unwrap().id(), wallpaper_only[0].id());
+        let header = at(&mut home, ready + Duration::from_millis(2250));
+        assert!(!home.intro.notices, "the peripheral cue must wait for the header fade");
+        at(&mut home, ready + Duration::from_millis(2430));
         assert!(home.intro.notices);
+        let notices = at(&mut home, ready + Duration::from_millis(2600));
+        assert!(notices.len() > header.len());
+        let with_cards = at(&mut home, ready + Duration::from_millis(3400));
+        assert!(with_cards.len() > notices.len());
+        assert_eq!(with_cards.last().unwrap().id(), wallpaper_only[0].id());
     }
 
     #[test]

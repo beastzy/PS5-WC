@@ -290,9 +290,9 @@ Rectangle {
                 root.leftGreeter = true
             } else if (root.leftGreeter) {
                 if (controller.item) controller.item.resetVolume()
-                picker.forceActiveFocus()
                 root.leftGreeter = false
                 root.loginComplete = false
+                root.back(false)
             }
         }
     }
@@ -300,11 +300,13 @@ Rectangle {
         target: sddm
         function onLoginSucceeded() {
             // Some display servers retain the greeter during the session handoff.
-            // Clear its pending state so it can be reused if the session exits.
+            // Fade out the sign-in view in place. Switching to the picker here
+            // would reveal its bright selection ring during the fade.
             root.leftGreeter = Qt.application.state !== Qt.ApplicationActive
             root.loginComplete = true
             root.busy = false
-            root.back(false)
+            password.clear()
+            manual.clear()
         }
         function onLoginFailed() {
             root.cue("dialog")

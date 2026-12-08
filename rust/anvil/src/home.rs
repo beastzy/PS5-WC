@@ -364,6 +364,8 @@ impl Home {
         // before initialization finished. Use the current clock as the origin
         // so catching up to the next vblank cannot consume the entrance.
         self.intro.started = Some(ready_at);
+        self.intro.greeter_waiting_for_audio =
+            !self.intro.done && self.audio_active && self.audio.as_ref().is_some_and(|audio| !audio.is_ready());
     }
 
     pub fn changed(&mut self) {
@@ -902,6 +904,15 @@ impl Home {
     }
 
     fn advance_intro(&mut self, now: Instant) {
+        if self.intro.greeter_waiting_for_audio {
+            let ready_at = self.intro.started.unwrap_or(now);
+            let waiting = self.audio_active && self.audio.as_ref().is_some_and(|audio| !audio.is_ready());
+            if waiting && now.saturating_duration_since(ready_at) < Duration::from_millis(300) {
+                return;
+            }
+            self.intro.greeter_waiting_for_audio = false;
+            self.intro.started = Some(ready_at.max(now));
+        }
         self.intro.started.get_or_insert(now);
         if self.intro.done {
             if !self.intro.notices {

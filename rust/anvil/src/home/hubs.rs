@@ -678,7 +678,7 @@ impl Home {
     }
 
     pub(super) fn carousel_achievement_rect(layout: Layout) -> Rect {
-        let bottom = layout.y(1685.0);
+        let bottom = layout.home_controls_bottom();
         let height = layout.y(170.0);
         Rect(2067.0, bottom - height, 555.0, height)
     }
@@ -1472,7 +1472,7 @@ fn welcome_rect(layout: Layout, index: usize, count: usize) -> Rect {
     };
     Rect(
         248.0 + 805.0 * column as f64,
-        layout.y(top),
+        layout.y(top - super::visual::HOME_CONTENT_LIFT),
         770.0,
         layout.y(height),
     )
