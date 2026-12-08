@@ -25,9 +25,9 @@ use smithay::{
     backend::{
         allocator::{
             dmabuf::Dmabuf,
-            format::FormatSet,
+            format::{get_transparent, FormatSet},
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
-            Fourcc, Modifier,
+            Buffer, Format, Fourcc, Modifier,
         },
         drm::{
             compositor::{DrmCompositor, FrameFlags, PrimaryPlaneElement},
@@ -757,7 +757,6 @@ struct SurfaceData {
         DrmDeviceFd,
     >,
     inherited_scanout: bool,
-    reset_inherited_display: bool,
     disable_direct_scanout: bool,
     capture_target: crate::capture::CaptureBuffer,
     capture_downsample: crate::capture::CaptureBuffer,
@@ -909,9 +908,16 @@ impl AnvilState<UdevData> {
         // A single inherited scanout can stay up until the first desktop
         // commit. Reset multi-output layouts so we never leave an unused CRTC
         // showing stale content or have to guess how its connectors are routed.
-        let inherited_scanout = self.backend_data.starting
-            && self.backend_data.login_started.is_some()
-            && single_active_output(&fd).unwrap_or(false);
+        let inherited_output = if self.backend_data.starting && self.backend_data.login_started.is_some() {
+            single_active_output(&fd).ok().flatten()
+        } else {
+            None
+        };
+        let inherited_scanout = inherited_output.is_some();
+        let greeter_format = inherited_output
+            .filter(|(_, kind)| *kind == connector::Interface::EmbeddedDisplayPort)
+            .filter(|_| fd.get_driver().is_ok_and(|driver| driver.name() == "amdgpu"))
+            .and_then(|(crtc, _)| inherited_framebuffer_format(&fd, &crtc));
         let (drm, notifier) = DrmDevice::new(fd.clone(), !inherited_scanout)
             .map_err(DeviceAddError::DrmDevice)?;
         let gbm = GbmDevice::new(fd).map_err(DeviceAddError::GbmDevice)?;
@@ -947,7 +953,7 @@ impl AnvilState<UdevData> {
             })
             .ok();
 
-        let allocator = render_node
+        let mut allocator = render_node
             .is_some()
             .then(|| GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT))
             .or_else(|| {
@@ -966,11 +972,27 @@ impl AnvilState<UdevData> {
 
         let framebuffer_exporter = GbmFramebufferExporter::new(gbm.clone(), render_node);
 
-        let color_formats = if std::env::var("ANVIL_DISABLE_10BIT").is_ok() {
+        let supported_formats = if std::env::var("ANVIL_DISABLE_10BIT").is_ok() {
             SUPPORTED_FORMATS_8BIT_ONLY
         } else {
             SUPPORTED_FORMATS
         };
+        let mut color_formats = supported_formats.to_vec();
+        if let Some(format) = greeter_format {
+            let fallback = get_transparent(format.code).unwrap_or(format.code);
+            if let Some(index) = color_formats.iter().position(|&code| code == fallback) {
+                color_formats.remove(index);
+                color_formats.insert(0, fallback);
+                if format.code != fallback {
+                    color_formats.insert(0, format.code);
+                }
+                allocator.prefer_format(format);
+            }
+            eprintln!(
+                "PS5-WC sign-in: inherited AMD framebuffer {:?} ({:?})",
+                format.code, format.modifier,
+            );
+        }
         let mut renderer = self.backend_data.gpus
             .single_renderer(&render_node.unwrap_or(self.backend_data.primary_gpu))
             .map_err(|err| DeviceAddError::Renderer(err.to_string()))?;
@@ -988,7 +1010,7 @@ impl AnvilState<UdevData> {
             allocator,
             framebuffer_exporter,
             Some(gbm),
-            color_formats.iter().copied(),
+            color_formats,
             render_formats,
         );
 
@@ -1219,8 +1241,6 @@ impl AnvilState<UdevData> {
                 global: Some(global),
                 drm_output,
                 inherited_scanout,
-                reset_inherited_display: driver.name() == "amdgpu"
-                    && connector.interface() == connector::Interface::EmbeddedDisplayPort,
                 disable_direct_scanout,
                 capture_target: Default::default(),
                 capture_downsample: Default::default(),
@@ -1711,35 +1731,7 @@ impl AnvilState<UdevData> {
             greeter_entrance,
             primary_output.then_some(&mut self.capture),
             animation_time,
-        )
-        .and_then(|(rendered, states)| {
-            if rendered {
-                let feedback = take_presentation_feedback(&output, &self.space, &states);
-                // An inherited AMD display can accept a page flip yet briefly
-                // show corrupted pixels. Keep the greeter up while rendering
-                // and reset the display only once its replacement is ready.
-                let reset = (surface.inherited_scanout && surface.reset_inherited_display).then(|| {
-                    let started = Instant::now();
-                    let result = device.drm_output_manager.device_mut().reset_state();
-                    (result, started.elapsed())
-                });
-                let submitted = surface.drm_output.queue_frame(Some(feedback));
-                if let Some((result, elapsed)) = reset {
-                    match result {
-                        Ok(()) => eprintln!(
-                            "PS5-WC sign-in: reset inherited AMD display {} ({}ms)",
-                            output.name(), elapsed.as_millis(),
-                        ),
-                        Err(error) => eprintln!(
-                            "PS5-WC sign-in: could not reset inherited AMD display {}: {error}",
-                            output.name(),
-                        ),
-                    }
-                }
-                submitted?;
-            }
-            Ok((rendered, states))
-        });
+        );
         let reschedule = match result {
             Ok((has_rendered, states)) => {
                 if has_rendered {
@@ -1845,30 +1837,48 @@ impl AnvilState<UdevData> {
     }
 }
 
-fn single_active_output(fd: &DrmDeviceFd) -> io::Result<bool> {
+fn single_active_output(fd: &DrmDeviceFd) -> io::Result<Option<(crtc::Info, connector::Interface)>> {
     let resources = fd.resource_handles()?;
     let mut active = None;
     for &handle in resources.crtcs() {
-        if fd.get_crtc(handle)?.mode().is_some() && active.replace(handle).is_some() {
-            return Ok(false);
+        let crtc = fd.get_crtc(handle)?;
+        if crtc.mode().is_some() && active.replace(crtc).is_some() {
+            return Ok(None);
         }
     }
-    let Some(active) = active else { return Ok(false) };
-    let mut connected = false;
+    let Some(active) = active else { return Ok(None) };
+    let mut interface = None;
     for &handle in resources.connectors() {
         let connector = fd.get_connector(handle, false)?;
         if connector.state() == connector::State::Connected {
-            if connected {
-                return Ok(false);
+            if interface.replace(connector.interface()).is_some() {
+                return Ok(None);
             }
-            let Some(encoder) = connector.current_encoder() else { return Ok(false) };
-            if fd.get_encoder(encoder)?.crtc() != Some(active) {
-                return Ok(false);
+            let Some(encoder) = connector.current_encoder() else { return Ok(None) };
+            if fd.get_encoder(encoder)?.crtc() != Some(active.handle()) {
+                return Ok(None);
             }
-            connected = true;
         }
     }
-    Ok(connected)
+    Ok(interface.map(|kind| (active, kind)))
+}
+
+fn inherited_framebuffer_format(fd: &DrmDeviceFd, crtc: &crtc::Info) -> Option<Format> {
+    let framebuffer = fd.get_planar_framebuffer(crtc.framebuffer()?).ok()?;
+    // GETFB2 can create GEM handles on the DRM master. Close each unique handle
+    // immediately, as the handoff only needs the metadata on the framebuffer.
+    let buffers = framebuffer.buffers();
+    for (index, handle) in buffers.iter().enumerate() {
+        if !buffers[..index].contains(handle) {
+            if let Some(handle) = handle {
+                let _ = fd.close_buffer(*handle);
+            }
+        }
+    }
+    Some(Format {
+        code: framebuffer.pixel_format(),
+        modifier: framebuffer.modifier().unwrap_or(Modifier::Invalid),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2007,6 +2017,13 @@ fn render_surface<'a>(
             {
                 if let PrimaryPlaneElement::Swapchain(element) = &render_frame_result.primary_element {
                     element.sync.wait()?;
+                    if first_greeter_frame {
+                        let format = element.buffer().format();
+                        eprintln!(
+                            "PS5-WC sign-in: first {} buffer {:?} ({:?})",
+                            output.name(), format.code, format.modifier,
+                        );
+                    }
                 }
             }
             let capture = capture.and_then(|capture| {
@@ -2062,6 +2079,14 @@ fn render_surface<'a>(
         .map_err(|err: Interrupted| SwapBuffersError::TemporaryFailure(Box::new(err)))?;
 
     update_primary_scanout_output(space, output, dnd_icon, cursor_status, &states);
+
+    if rendered {
+        let output_presentation_feedback = take_presentation_feedback(output, space, &states);
+        surface
+            .drm_output
+            .queue_frame(Some(output_presentation_feedback))
+            .map_err(Into::<SwapBuffersError>::into)?;
+    }
 
     Ok((rendered, states))
 }

@@ -148,6 +148,7 @@ pub struct GbmAllocator<A: AsFd + 'static> {
     drm_node: Option<DrmNode>,
     device: GbmDevice<A>,
     default_flags: GbmBufferFlags,
+    preferred_format: Option<Format>,
 }
 
 impl<A: AsFd + 'static> AsRef<GbmDevice<A>> for GbmAllocator<A> {
@@ -180,7 +181,13 @@ impl<A: AsFd + 'static> GbmAllocator<A> {
             drm_node,
             device,
             default_flags,
+            preferred_format: None,
         }
+    }
+
+    /// Prefer this modifier for the specified pixel format when it is supported.
+    pub fn prefer_format(&mut self, format: Format) {
+        self.preferred_format = Some(format);
     }
 
     /// Alternative to [`Allocator::create_buffer`], if you need a one-off buffer with
@@ -245,6 +252,19 @@ impl<A: AsFd + 'static> Allocator for GbmAllocator<A> {
         fourcc: Fourcc,
         modifiers: &[Modifier],
     ) -> Result<GbmBuffer, Self::Error> {
+        if let Some(format) = self.preferred_format {
+            if fourcc == format.code && modifiers.len() > 1 && modifiers.contains(&format.modifier) {
+                if let Ok(buffer) = self.create_buffer_with_flags(
+                    width,
+                    height,
+                    fourcc,
+                    &[format.modifier],
+                    self.default_flags,
+                ) {
+                    return Ok(buffer);
+                }
+            }
+        }
         self.create_buffer_with_flags(width, height, fourcc, modifiers, self.default_flags)
     }
 }
