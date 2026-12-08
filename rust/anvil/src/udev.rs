@@ -757,6 +757,7 @@ struct SurfaceData {
         DrmDeviceFd,
     >,
     inherited_scanout: bool,
+    reset_inherited_display: bool,
     disable_direct_scanout: bool,
     capture_target: crate::capture::CaptureBuffer,
     capture_downsample: crate::capture::CaptureBuffer,
@@ -1218,6 +1219,8 @@ impl AnvilState<UdevData> {
                 global: Some(global),
                 drm_output,
                 inherited_scanout,
+                reset_inherited_display: driver.name() == "amdgpu"
+                    && connector.interface() == connector::Interface::EmbeddedDisplayPort,
                 disable_direct_scanout,
                 capture_target: Default::default(),
                 capture_downsample: Default::default(),
@@ -1708,7 +1711,35 @@ impl AnvilState<UdevData> {
             greeter_entrance,
             primary_output.then_some(&mut self.capture),
             animation_time,
-        );
+        )
+        .and_then(|(rendered, states)| {
+            if rendered {
+                let feedback = take_presentation_feedback(&output, &self.space, &states);
+                // An inherited AMD display can accept a page flip yet briefly
+                // show corrupted pixels. Keep the greeter up while rendering
+                // and reset the display only once its replacement is ready.
+                let reset = (surface.inherited_scanout && surface.reset_inherited_display).then(|| {
+                    let started = Instant::now();
+                    let result = device.drm_output_manager.device_mut().reset_state();
+                    (result, started.elapsed())
+                });
+                let submitted = surface.drm_output.queue_frame(Some(feedback));
+                if let Some((result, elapsed)) = reset {
+                    match result {
+                        Ok(()) => eprintln!(
+                            "PS5-WC sign-in: reset inherited AMD display {} ({}ms)",
+                            output.name(), elapsed.as_millis(),
+                        ),
+                        Err(error) => eprintln!(
+                            "PS5-WC sign-in: could not reset inherited AMD display {}: {error}",
+                            output.name(),
+                        ),
+                    }
+                }
+                submitted?;
+            }
+            Ok((rendered, states))
+        });
         let reschedule = match result {
             Ok((has_rendered, states)) => {
                 if has_rendered {
@@ -2031,14 +2062,6 @@ fn render_surface<'a>(
         .map_err(|err: Interrupted| SwapBuffersError::TemporaryFailure(Box::new(err)))?;
 
     update_primary_scanout_output(space, output, dnd_icon, cursor_status, &states);
-
-    if rendered {
-        let output_presentation_feedback = take_presentation_feedback(output, space, &states);
-        surface
-            .drm_output
-            .queue_frame(Some(output_presentation_feedback))
-            .map_err(Into::<SwapBuffersError>::into)?;
-    }
 
     Ok((rendered, states))
 }
