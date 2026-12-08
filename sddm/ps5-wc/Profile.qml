@@ -5,6 +5,8 @@ Item {
     property string label
     property string portrait
     property bool chosen
+    property bool highlighted: chosen
+    property bool animateChanges: true
     property bool other
     property real unit: 1
     signal picked()
@@ -25,7 +27,10 @@ Item {
             GradientStop { position: 1; color: card.other ? "#222429" : "#273648" }
         }
         scale: card.chosen ? 1.06 : 0.90
-        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on scale {
+            enabled: card.animateChanges
+            NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+        }
         Text {
             anchors.centerIn: parent
             text: card.other ? "+" : card.label.slice(0, 1).toUpperCase()
@@ -60,7 +65,7 @@ Item {
         FocusSheen {
             anchors.fill: parent
             radius: face.radius
-            highlighted: card.chosen && card.visible && card.enabled
+            highlighted: card.highlighted && card.visible && card.enabled
         }
         Rectangle {
             anchors.fill: parent
@@ -69,8 +74,11 @@ Item {
             color: "transparent"
             border.width: Math.max(1, 2.5 * card.unit)
             border.color: "#f6f6f6"
-            opacity: card.chosen ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 160 } }
+            opacity: card.highlighted ? 1 : 0
+            Behavior on opacity {
+                enabled: card.animateChanges
+                NumberAnimation { duration: 160 }
+            }
         }
     }
     Text {

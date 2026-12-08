@@ -28,8 +28,8 @@ Rectangle {
     property bool keyboardSubmitted: false
     property bool loginComplete: false
     readonly property bool waylandGreeter: Qt.platform.pluginName === "wayland"
-    property bool handoffCloseAllowed: false
-    property real loginUiOpacity: busy || loginComplete ? 0 : 1
+    property bool leftGreeter: false
+    property real loginUiOpacity: loginComplete ? 0 : 1
     property string requestedManager: ""
     property bool changingManager: false
     property string managerMessage: ""
@@ -38,6 +38,8 @@ Rectangle {
     readonly property bool audioEnabled: typeof config !== "undefined" && config.boolValue("AudioEnabled")
     readonly property bool startupEnabled: typeof config !== "undefined" && config.boolValue("StartupIntroEnabled")
     property bool profilesReady: false
+    readonly property bool animateProfiles: profilesReady && !startup.showing && !loginComplete
+                                            && root.Window.window !== null && root.Window.window.visible
     property bool playStartup: false
     property real skipFade: 1
     property date now: new Date()
@@ -251,6 +253,7 @@ Rectangle {
         onLoaded: {
             item.active = Qt.binding(() => root.Window.window !== null && root.Window.window.active)
             item.controllerEnabled = Qt.binding(() => root.controllerEnabled)
+            item.window = Qt.binding(() => root.Window.window)
             item.audioEnabled = Qt.binding(() => root.profilesReady && root.audioEnabled && !root.loginComplete)
             item.startupPlaying = Qt.binding(() => startup.showing)
         }
@@ -275,25 +278,22 @@ Rectangle {
             // SDDM closes its greeter as soon as authentication succeeds.
             // Keep the Wayland surface mapped until the seat switches so the
             // display can retain the backdrop while the desktop initializes.
-            if (root.waylandGreeter && !root.handoffCloseAllowed)
+            if (root.waylandGreeter && (root.busy || root.loginComplete))
                 event.accepted = false
         }
-        function onActiveChanged() {
-            if (root.Window.window.active && root.loginComplete) {
-                if (controller.item) controller.item.resetVolume()
-                root.loginComplete = false
-                picker.forceActiveFocus()
-            }
-        }
     }
-    Timer {
-        // A reused session may not start a new helper and schedule greeter
-        // termination. Let SDDM close the retained window in that case too.
-        interval: 8000
-        running: root.waylandGreeter && root.loginComplete
-        onTriggered: {
-            root.handoffCloseAllowed = true
-            root.Window.window.close()
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (!root.loginComplete) return
+            if (Qt.application.state !== Qt.ApplicationActive) {
+                root.leftGreeter = true
+            } else if (root.leftGreeter) {
+                if (controller.item) controller.item.resetVolume()
+                picker.forceActiveFocus()
+                root.leftGreeter = false
+                root.loginComplete = false
+            }
         }
     }
     Connections {
@@ -301,6 +301,7 @@ Rectangle {
         function onLoginSucceeded() {
             // Some display servers retain the greeter during the session handoff.
             // Clear its pending state so it can be reused if the session exits.
+            root.leftGreeter = Qt.application.state !== Qt.ApplicationActive
             root.loginComplete = true
             root.busy = false
             root.back(false)
@@ -430,12 +431,17 @@ Rectangle {
                 y: picker.height * 0.368
                 spacing: 34 * root.u
                 x: picker.width / 2 - other.width / 2 - root.selection * (other.width + spacing)
-                Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                Behavior on x {
+                    enabled: root.animateProfiles
+                    NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+                }
                 Profile {
                     id: other
                     label: qsTr("Other User")
                     other: true
-                    chosen: root.selection === 0 && picker.activeFocus
+                    chosen: root.selection === 0
+                    highlighted: chosen && picker.focus
+                    animateChanges: root.animateProfiles
                     unit: root.u
                     onPicked: root.choose(0)
                 }
@@ -450,7 +456,9 @@ Rectangle {
                         readonly property string login: name
                         label: realName || name
                         portrait: icon
-                        chosen: root.selection === index + 1 && picker.activeFocus
+                        chosen: root.selection === index + 1
+                        highlighted: chosen && picker.focus
+                        animateChanges: root.animateProfiles
                         unit: root.u
                         onPicked: root.choose(index + 1)
                     }

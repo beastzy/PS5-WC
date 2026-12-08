@@ -120,7 +120,7 @@ type UdevRenderer<'a> = MultiRenderer<
     GbmGlesBackend<GlesRenderer, DrmDeviceFd>,
 >;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct UdevOutputId {
     device_id: DrmNode,
     crtc: crtc::Handle,
@@ -128,6 +128,8 @@ struct UdevOutputId {
 
 pub struct UdevData {
     pub session: LibSeatSession,
+    starting: bool,
+    greeter_handoff: bool,
     dh: DisplayHandle,
     dmabuf_state: Option<(DmabufState, DmabufGlobal)>,
     syncobj_state: Option<DrmSyncobjState>,
@@ -327,6 +329,8 @@ pub fn run_udev() -> Result<(), String> {
 
     let data = UdevData {
         dh: display_handle.clone(),
+        starting: true,
+        greeter_handoff: std::env::var_os("PS5_WC_SKIP_WELCOME").is_some(),
         dmabuf_state: None,
         syncobj_state: None,
         session,
@@ -343,9 +347,6 @@ pub fn run_udev() -> Result<(), String> {
     };
     let mut state = AnvilState::init(display, event_loop.handle(), data, true);
     state.controller_active = state.backend_data.session.is_active();
-    crate::gamepad::install(&state, true);
-    let active = state.controller_active;
-    crate::home::install_runtime(&mut state, active, true);
 
     /*
      * Initialize the udev backend
@@ -490,6 +491,19 @@ pub fn run_udev() -> Result<(), String> {
             error!("Skipping device {device_id}: {err}");
         }
     }
+    // Submit the first desktop frame before starting the runtime services,
+    // XWayland and the remaining client graphics protocols.
+    state.backend_data.starting = false;
+    let initial_outputs: Vec<_> = state.space.outputs()
+        .filter_map(|output| output.user_data().get::<UdevOutputId>().copied())
+        .collect();
+    for output in initial_outputs {
+        state.render_surface(output.device_id, output.crtc, state.clock.now());
+    }
+    crate::gamepad::install(&state, true);
+    let active = state.controller_active;
+    crate::home::install_runtime(&mut state, active, true);
+
     #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
     let mut renderer = state.backend_data.gpus.single_renderer(&primary_gpu)
         .map_err(|err| format!("Could not create a renderer on {primary_gpu}: {err}"))?;
@@ -722,6 +736,7 @@ struct SurfaceData {
         Option<OutputPresentationFeedback>,
         DrmDeviceFd,
     >,
+    inherited_scanout: bool,
     disable_direct_scanout: bool,
     capture_target: crate::capture::CaptureBuffer,
     capture_downsample: crate::capture::CaptureBuffer,
@@ -757,6 +772,7 @@ impl Drop for SurfaceData {
 }
 
 struct BackendData {
+    inherited_scanout: bool,
     surfaces: HashMap<crtc::Handle, SurfaceData>,
     non_desktop_connectors: Vec<(connector::Handle, crtc::Handle)>,
     leasing_global: Option<DrmLeaseState>,
@@ -869,7 +885,14 @@ impl AnvilState<UdevData> {
 
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
 
-        let (drm, notifier) = DrmDevice::new(fd.clone(), true).map_err(DeviceAddError::DrmDevice)?;
+        // A single inherited scanout can stay up until the first desktop
+        // commit. Reset multi-output layouts so we never leave an unused CRTC
+        // showing stale content or have to guess how its connectors are routed.
+        let inherited_scanout = self.backend_data.starting
+            && self.backend_data.greeter_handoff
+            && single_active_output(&fd).unwrap_or(false);
+        let (drm, notifier) = DrmDevice::new(fd.clone(), !inherited_scanout)
+            .map_err(DeviceAddError::DrmDevice)?;
         let gbm = GbmDevice::new(fd).map_err(DeviceAddError::GbmDevice)?;
 
         let mut try_initialize_gpu = || {
@@ -967,6 +990,7 @@ impl AnvilState<UdevData> {
         self.backend_data.backends.insert(
             node,
             BackendData {
+                inherited_scanout,
                 registration_token,
                 drm_output_manager,
                 drm_scanner: DrmScanner::new(),
@@ -1070,7 +1094,6 @@ impl AnvilState<UdevData> {
                     model,
                 },
             );
-            let global = output.create_global::<AnvilState<UdevData>>(&self.display_handle);
 
             let x = self
                 .space
@@ -1088,7 +1111,6 @@ impl AnvilState<UdevData> {
                 Some(smithay::output::Scale::Fractional(self.home.scale)),
                 Some(position),
             );
-            self.space.map_output(&output, position);
 
             output.user_data().insert_if_missing(|| UdevOutputId {
                 crtc,
@@ -1125,23 +1147,32 @@ impl AnvilState<UdevData> {
                 planes.overlay = vec![];
             }
 
-            let drm_output = match device
-                .drm_output_manager
-                .initialize_output::<_, OutputRenderElements<UdevRenderer<'_>, WindowRenderElement<UdevRenderer<'_>>>>(
-                    crtc,
-                    drm_mode,
-                    &[connector.handle()],
-                    &output,
-                    Some(planes),
-                    &mut renderer,
-                    &DrmOutputRenderElements::default(),
-                ) {
+            let mut initialize = |manager: &mut DrmOutputManager<_, _, _, _>| {
+                manager.initialize_output::<_, OutputRenderElements<UdevRenderer<'_>, WindowRenderElement<UdevRenderer<'_>>>>(
+                    crtc, drm_mode, &[connector.handle()], &output, Some(planes.clone()),
+                    &mut renderer, &DrmOutputRenderElements::default(),
+                )
+            };
+            let mut inherited_scanout = std::mem::take(&mut device.inherited_scanout);
+            let mut drm_output = initialize(&mut device.drm_output_manager);
+            if inherited_scanout && drm_output.is_err() {
+                inherited_scanout = false;
+                // Drivers may reject a commit on top of the prior compositor's
+                // state. Retry once with the regular clean modeset.
+                match device.drm_output_manager.device_mut().reset_state() {
+                    Ok(()) => drm_output = initialize(&mut device.drm_output_manager),
+                    Err(error) => warn!(?error, "Failed to reset inherited display state"),
+                }
+            }
+            let drm_output = match drm_output {
                 Ok(drm_output) => drm_output,
                 Err(err) => {
                     warn!("Failed to initialize drm output: {}", err);
                     return;
                 }
             };
+            let global = output.create_global::<AnvilState<UdevData>>(&self.display_handle);
+            self.space.map_output(&output, position);
 
             let disable_direct_scanout = std::env::var("ANVIL_DISABLE_DIRECT_SCANOUT").is_ok();
 
@@ -1166,6 +1197,7 @@ impl AnvilState<UdevData> {
                 render_node: device.render_node,
                 global: Some(global),
                 drm_output,
+                inherited_scanout,
                 disable_direct_scanout,
                 capture_target: Default::default(),
                 capture_downsample: Default::default(),
@@ -1182,10 +1214,11 @@ impl AnvilState<UdevData> {
 
             device.surfaces.insert(crtc, surface);
 
-            // kick-off rendering
-            self.handle.insert_idle(move |state| {
-                state.render_surface(node, crtc, state.clock.now());
-            });
+            if !self.backend_data.starting {
+                self.handle.insert_idle(move |state| {
+                    state.render_surface(node, crtc, state.clock.now());
+                });
+            }
         }
     }
 
@@ -1648,6 +1681,9 @@ impl AnvilState<UdevData> {
         );
         let reschedule = match result {
             Ok((has_rendered, states)) => {
+                if has_rendered {
+                    surface.inherited_scanout = false;
+                }
                 let dmabuf_feedback = surface.dmabuf_feedback.clone();
                 self.post_repaint(&output, frame_target, dmabuf_feedback, &states);
                 if primary_output && has_rendered {
@@ -1662,6 +1698,25 @@ impl AnvilState<UdevData> {
             }
             Err(err) => {
                 warn!("Error during rendering: {:#?}", err);
+                let inherited_commit_failed = match &err {
+                    SwapBuffersError::ContextLost(error) | SwapBuffersError::TemporaryFailure(error) => {
+                        match error.downcast_ref::<DrmError>() {
+                            Some(DrmError::TestFailed(_)) => true,
+                            Some(DrmError::Access(error)) => error.source.kind() == io::ErrorKind::InvalidInput,
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                };
+                if inherited_commit_failed && std::mem::take(&mut surface.inherited_scanout) {
+                    let reset = device.drm_output_manager.device_mut().reset_state()
+                        .and_then(|()| surface.drm_output.with_compositor(|compositor| compositor.reset_state()));
+                    if let Err(error) = reset {
+                        warn!(?error, "Failed to recover the first display frame");
+                    }
+                    self.handle.insert_idle(move |state| state.render_surface(node, crtc, state.clock.now()));
+                    return;
+                }
                 match err {
                     SwapBuffersError::AlreadySwapped => false,
                     SwapBuffersError::TemporaryFailure(err) => match err.downcast_ref::<DrmError>() {
@@ -1723,6 +1778,32 @@ impl AnvilState<UdevData> {
 
         profiling::finish_frame!();
     }
+}
+
+fn single_active_output(fd: &DrmDeviceFd) -> io::Result<bool> {
+    let resources = fd.resource_handles()?;
+    let mut active = None;
+    for &handle in resources.crtcs() {
+        if fd.get_crtc(handle)?.mode().is_some() && active.replace(handle).is_some() {
+            return Ok(false);
+        }
+    }
+    let Some(active) = active else { return Ok(false) };
+    let mut connected = false;
+    for &handle in resources.connectors() {
+        let connector = fd.get_connector(handle, false)?;
+        if connector.state() == connector::State::Connected {
+            if connected {
+                return Ok(false);
+            }
+            let Some(encoder) = connector.current_encoder() else { return Ok(false) };
+            if fd.get_encoder(encoder)?.crtc() != Some(active) {
+                return Ok(false);
+            }
+            connected = true;
+        }
+    }
+    Ok(connected)
 }
 
 #[allow(clippy::too_many_arguments)]

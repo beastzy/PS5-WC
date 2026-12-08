@@ -6,10 +6,12 @@
 #include <QKeyEvent>
 #include <QLockFile>
 #include <QProcess>
+#include <QPointer>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
+#include <QWindow>
 #include <QQmlExtensionPlugin>
 #include <qqml.h>
 #include <SDL3/SDL.h>
@@ -98,19 +100,41 @@ private:
 class GreeterAudio : public QObject {
     Q_OBJECT
     Q_PROPERTY(QUrl directory MEMBER directory)
+    Q_PROPERTY(QWindow *window READ outputWindow WRITE setWindow NOTIFY windowChanged)
     Q_PROPERTY(bool active READ isActive WRITE setActive NOTIFY activeChanged)
     Q_PROPERTY(bool playing READ isPlaying NOTIFY playingChanged)
     Q_PROPERTY(bool startupPlaying READ isStartupPlaying WRITE setStartupPlaying NOTIFY startupPlayingChanged)
 public:
     explicit GreeterAudio(QObject *parent = nullptr) : QObject(parent) {
         connect(&timer, &QTimer::timeout, this, &GreeterAudio::pump);
+        connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, &GreeterAudio::updatePlayback);
     }
 
-    ~GreeterAudio() override { close(); }
+    ~GreeterAudio() override {
+        if (player == this)
+            player = nullptr;
+        close();
+    }
 
     bool isActive() const { return active; }
     bool isPlaying() const { return music != nullptr; }
     bool isStartupPlaying() const { return startupPlaying; }
+    QWindow *outputWindow() const { return window; }
+
+    void setWindow(QWindow *next) {
+        if (window == next)
+            return;
+        if (window)
+            window->disconnect(this);
+        window = next;
+        if (window) {
+            connect(window, &QWindow::screenChanged, this, &GreeterAudio::updatePlayback);
+            connect(window, &QWindow::visibleChanged, this, &GreeterAudio::updatePlayback);
+            connect(window, &QObject::destroyed, this, &GreeterAudio::updatePlayback);
+        }
+        updatePlayback();
+        emit windowChanged();
+    }
 
     void setStartupPlaying(bool enabled) {
         if (startupPlaying == enabled)
@@ -119,7 +143,7 @@ public:
         if (startupPlaying)
             bootClock.start();
         closeTrack();
-        if (active && !mixerProcess)
+        if (playbackActive && !mixerProcess)
             timer.start(1);
         emit startupPlayingChanged();
     }
@@ -128,8 +152,22 @@ public:
         if (active == enabled)
             return;
         active = enabled;
+        updatePlayback();
+        emit activeChanged();
+    }
+
+private:
+    void updatePlayback() {
+        // SDDM creates a window per screen. Keep one stream for the login
+        // screen and leave it running when a popup or another output gets focus.
+        const bool enabled = active && window && window->isVisible()
+            && window->screen() == qGuiApp->primaryScreen();
+        if (playbackActive == enabled)
+            return;
+        playbackActive = enabled;
         attempts = 0;
-        if (active) {
+        if (playbackActive) {
+            player = this;
             const auto driver = qEnvironmentVariable("SDL_AUDIO_DRIVER", qEnvironmentVariable("SDL_AUDIODRIVER"));
             const auto runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
             const auto server = qEnvironmentVariable("PULSE_SERVER");
@@ -144,13 +182,19 @@ public:
             qGuiApp->installEventFilter(this);
             timer.start(1);
         } else {
+            if (player == this)
+                player = nullptr;
             qGuiApp->removeEventFilter(this);
             close();
         }
-        emit activeChanged();
     }
 
+public:
     Q_INVOKABLE void cue(const QString &name) {
+        if (player && player != this) {
+            player->cue(name);
+            return;
+        }
         if (!device)
             return;
         for (const auto &effect : effects) {
@@ -169,10 +213,12 @@ public:
     Q_INVOKABLE void resetVolume() {
         volume = 100;
         muted = false;
-        applyVolume();
+        if (player)
+            player->applyVolume();
     }
 
 signals:
+    void windowChanged();
     void activeChanged();
     void playingChanged();
     void startupPlayingChanged();
@@ -180,7 +226,7 @@ signals:
 
 private:
     bool eventFilter(QObject *, QEvent *event) override {
-        if (!active || event->type() != QEvent::KeyPress)
+        if (!playbackActive || event->type() != QEvent::KeyPress)
             return false;
         auto *key = static_cast<QKeyEvent *>(event);
         switch (key->key()) {
@@ -251,7 +297,7 @@ private:
             process->deleteLater();
             if (!stream)
                 preferPulse = success;
-            if (active)
+            if (playbackActive)
                 timer.start(1);
         };
         connect(process, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
@@ -431,6 +477,7 @@ private:
     }
 
     QUrl directory;
+    QPointer<QWindow> window;
     QElapsedTimer bootClock;
     QTimer timer;
     QProcess *mixerProcess = nullptr;
@@ -444,6 +491,8 @@ private:
     int attempts = 0;
     bool startupPlaying = false;
     bool active = false;
+    bool playbackActive = false;
+    inline static GreeterAudio *player = nullptr;
     bool normalizeMixer = false;
     bool preferPulse = false;
     bool outputPrepared = false;

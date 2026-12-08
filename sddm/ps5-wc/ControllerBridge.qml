@@ -6,6 +6,7 @@ QtObject {
     property bool active: false
     property bool controllerEnabled: true
     property bool audioEnabled: false
+    property QtObject window: null
     property bool startupPlaying: false
     readonly property bool connected: pad.connected
     readonly property bool managerAvailable: manager.available
@@ -42,7 +43,8 @@ QtObject {
     property Input.GreeterAudio sound: Input.GreeterAudio {
         directory: Qt.resolvedUrl("audio/")
         startupPlaying: bridge.startupPlaying
-        active: bridge.active && bridge.audioEnabled
+        window: bridge.window
+        active: bridge.audioEnabled
         onVolumeAdjusted: (percent, muted) => bridge.volumeAdjusted(percent, muted)
     }
 }
