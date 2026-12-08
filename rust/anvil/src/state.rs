@@ -615,6 +615,16 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         backend_data: BackendData,
         listen_on_socket: bool,
     ) -> AnvilState<BackendData> {
+        Self::init_with_home(display, handle, backend_data, listen_on_socket, crate::home::Home::new())
+    }
+
+    pub(crate) fn init_with_home(
+        display: Display<AnvilState<BackendData>>,
+        handle: LoopHandle<'static, AnvilState<BackendData>>,
+        backend_data: BackendData,
+        listen_on_socket: bool,
+        home: crate::home::Home,
+    ) -> AnvilState<BackendData> {
         let dh = display.handle();
 
         let clock = Clock::new();
@@ -751,7 +761,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             #[cfg(feature = "debug")]
             renderdoc: renderdoc::RenderDoc::new().ok(),
             show_window_preview: false,
-            home: crate::home::Home::new(),
+            home,
             capture: crate::capture::Capture::default(),
             pending_display: None,
             display_serial: 0,

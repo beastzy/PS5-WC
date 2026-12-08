@@ -140,11 +140,13 @@ public:
         if (startupPlaying == enabled)
             return;
         startupPlaying = enabled;
-        if (startupPlaying)
+        if (startupPlaying) {
             bootClock.start();
-        closeTrack();
-        if (playbackActive && !mixerProcess)
-            timer.start(1);
+        } else if (boot && bootFrame < fadeStart) {
+            // An early skip still gets a short fade from the current sample.
+            fadeStart = bootFrame;
+            bootEnd = std::min(bootEnd, bootFrame + sampleRate / 4);
+        }
         emit startupPlayingChanged();
     }
 
@@ -372,22 +374,75 @@ private:
 
     bool openTrack() {
         SF_INFO info{};
-        // The boot clip includes the reference's initial silence and particle cue.
-        track = open(startupPlaying ? "boot.flac" : "music.mp3", info);
+        track = open("music.mp3", info);
         if (!track || info.channels < 1 || info.channels > 2)
             return false;
-        if (startupPlaying) {
-            const auto position = sf_count_t(bootClock.elapsed()) * info.samplerate / 1000;
-            if (position >= info.frames || sf_seek(track, position, SEEK_SET) < 0)
-                return false;
-        }
-
-        music = stream(info, startupPlaying ? 3.4f : 0.25f);
+        music = stream(info, 1.0f);
         if (!music)
             return false;
         channels = info.channels;
+        sampleRate = info.samplerate;
+        if (startupPlaying) {
+            SF_INFO intro{};
+            boot = open("boot.flac", intro);
+            bootFrame = sf_count_t(bootClock.elapsed()) * sampleRate / 1000;
+            bootEnd = intro.frames;
+            fadeStart = std::max<sf_count_t>(0, bootEnd - sampleRate * 17 / 10);
+            if (boot && (intro.channels != channels || intro.samplerate != sampleRate
+                         || bootFrame >= bootEnd || sf_seek(boot, bootFrame, SEEK_SET) < 0)) {
+                sf_close(boot);
+                boot = nullptr;
+            }
+        }
         emit playingChanged();
         return true;
+    }
+
+    void readMusic(float *samples, sf_count_t frames) {
+        while (frames > 0) {
+            auto count = sf_readf_float(track, samples, frames);
+            if (count == 0 && sf_seek(track, 0, SEEK_SET) == 0)
+                count = sf_readf_float(track, samples, frames);
+            if (count <= 0) {
+                std::fill_n(samples, frames * channels, 0.0f);
+                return;
+            }
+            samples += count * channels;
+            frames -= count;
+        }
+    }
+
+    void mixChunk() {
+        const auto frames = sf_count_t(buffer.size() / channels);
+        if (!boot) {
+            readMusic(buffer.data(), frames);
+            for (auto &sample : buffer)
+                sample *= 0.25f;
+            return;
+        }
+
+        // Keep a single SDL stream. The menu song begins under the last
+        // part of the boot cue and continues on the same sample clock.
+        const auto intro = sf_readf_float(boot, bootBuffer.data(), std::min(frames, bootEnd - bootFrame));
+        const auto musicStart = std::min(intro, std::max<sf_count_t>(0, fadeStart - bootFrame));
+        std::fill_n(buffer.begin(), musicStart * channels, 0.0f);
+        readMusic(buffer.data() + musicStart * channels, frames - musicStart);
+        for (sf_count_t frame = 0; frame < frames; ++frame) {
+            const float t = frame < intro
+                ? std::clamp(float(bootFrame + frame - fadeStart) / float(bootEnd - fadeStart), 0.0f, 1.0f)
+                : 1.0f;
+            const float blend = t * t * (3.0f - 2.0f * t);
+            for (int channel = 0; channel < channels; ++channel) {
+                const auto sample = frame * channels + channel;
+                const float cue = frame < intro ? bootBuffer[sample] : 0.0f;
+                buffer[sample] = 0.25f * blend * buffer[sample] + 3.4f * (1.0f - blend) * cue;
+            }
+        }
+        bootFrame += intro;
+        if (intro <= 0 || intro < frames || bootFrame >= bootEnd) {
+            sf_close(boot);
+            boot = nullptr;
+        }
     }
 
     void pump() {
@@ -425,18 +480,10 @@ private:
         const int chunkBytes = buffer.size() * sizeof(float);
         int queued = SDL_GetAudioStreamQueued(music);
         while (queued >= 0 && queued < chunkBytes) {
-            auto frames = sf_readf_float(track, buffer.data(), buffer.size() / channels);
-            if (frames == 0 && startupPlaying) {
-                SDL_FlushAudioStream(music);
-                timer.stop();
-                return;
-            }
-            if (frames == 0 && sf_seek(track, 0, SEEK_SET) == 0)
-                frames = sf_readf_float(track, buffer.data(), buffer.size() / channels);
-            const int bytes = int(frames * channels * sizeof(float));
-            if (frames <= 0 || !SDL_PutAudioStreamData(music, buffer.data(), bytes))
+            mixChunk();
+            if (!SDL_PutAudioStreamData(music, buffer.data(), chunkBytes))
                 break;
-            queued += bytes;
+            queued += chunkBytes;
         }
         if (!effectsReady) {
             effectsReady = true;
@@ -453,6 +500,10 @@ private:
         if (track) {
             sf_close(track);
             track = nullptr;
+        }
+        if (boot) {
+            sf_close(boot);
+            boot = nullptr;
         }
     }
 
@@ -484,10 +535,16 @@ private:
     SDL_AudioDeviceID device = 0;
     SDL_AudioStream *music = nullptr;
     SNDFILE *track = nullptr;
+    SNDFILE *boot = nullptr;
+    sf_count_t bootFrame = 0;
+    sf_count_t bootEnd = 0;
+    sf_count_t fadeStart = 0;
     std::array<float, 4096> buffer{};
+    std::array<float, 4096> bootBuffer{};
     // Each cue leaves enough peak headroom to play over the music bed.
     std::array<Effect, 4> effects{{{"move", 4.0f}, {"select", 2.1f}, {"back", 2.1f}, {"dialog", 2.1f}}};
     int channels = 0;
+    int sampleRate = 0;
     int attempts = 0;
     bool startupPlaying = false;
     bool active = false;

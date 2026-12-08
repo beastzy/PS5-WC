@@ -227,6 +227,12 @@ pub struct Home {
 
 impl Home {
     pub fn new() -> Self {
+        let mut home = Self::new_before_catalog();
+        home.load_catalog();
+        home
+    }
+
+    pub(crate) fn new_before_catalog() -> Self {
         let root = std::env::var_os("CONSOLE_DE_WAYLAND_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
@@ -253,13 +259,6 @@ impl Home {
         let profile = visual::profile(&root);
         let favorites = favorites::Favorites::read(&root);
         let hubs = hubs::Hubs::load(&root);
-        let mut games = steam_games(&root);
-        let mut all_games = games.clone();
-        sort_catalog(&mut all_games);
-        let all_apps = apps();
-        let mut apps = ordered(&root, "app_order", all_apps.clone());
-        favorites.prioritize(Page::Games, &mut games);
-        favorites.prioritize(Page::Apps, &mut apps);
         let welcome_tile = Entry {
             id: String::new(),
             label: "Welcome Hub".into(),
@@ -298,7 +297,7 @@ impl Home {
             search: String::new(),
             search_selection: 0,
             search_keyboard: None,
-            library: library::Library { games: all_games, apps: all_apps, ..Default::default() },
+            library: library::Library::default(),
             game_catalog_requests: None,
             app_launch_generation: 0,
             more: 0,
@@ -332,8 +331,8 @@ impl Home {
             recording_manual: false,
             recording_replay: false,
             welcome_tile,
-            games,
-            apps,
+            games: Vec::new(),
+            apps: Vec::new(),
             version: 0,
             art: HashMap::new(),
             media_art: VecDeque::new(),
@@ -343,6 +342,27 @@ impl Home {
             scene: Scene::default(),
             notice: None,
         }
+    }
+
+    pub(crate) fn load_catalog(&mut self) {
+        self.games = steam_games(&self.root);
+        self.library.games = self.games.clone();
+        sort_catalog(&mut self.library.games);
+        self.library.apps = apps();
+        self.apps = ordered(&self.root, "app_order", self.library.apps.clone());
+        self.favorites.prioritize(Page::Games, &mut self.games);
+        self.favorites.prioritize(Page::Apps, &mut self.apps);
+        if self.last_frame_time.is_some() {
+            self.scene.invalidate_games();
+            self.scene.invalidate_apps();
+            self.changed();
+        }
+    }
+
+    pub(crate) fn begin_greeter_entrance(&mut self) {
+        // Start the animation clock after initialization. The early wallpaper
+        // frame may have been on screen while secondary devices were opened.
+        self.intro.started = None;
     }
 
     pub fn changed(&mut self) {

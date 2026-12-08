@@ -129,7 +129,7 @@ struct UdevOutputId {
 pub struct UdevData {
     pub session: LibSeatSession,
     starting: bool,
-    greeter_handoff: bool,
+    login_started: Option<Time<Monotonic>>,
     dh: DisplayHandle,
     dmabuf_state: Option<(DmabufState, DmabufGlobal)>,
     syncobj_state: Option<DrmSyncobjState>,
@@ -301,6 +301,8 @@ impl Backend for UdevData {
 }
 
 pub fn run_udev() -> Result<(), String> {
+    let login_started = std::env::var_os("PS5_WC_SKIP_WELCOME")
+        .map(|_| smithay::utils::Clock::<Monotonic>::new().now());
     let mut event_loop = EventLoop::try_new().map_err(|err| format!("Could not create the event loop: {err}"))?;
     let display = Display::new().map_err(|err| format!("Could not create the Wayland display: {err}"))?;
     let mut display_handle = display.handle();
@@ -330,7 +332,7 @@ pub fn run_udev() -> Result<(), String> {
     let data = UdevData {
         dh: display_handle.clone(),
         starting: true,
-        greeter_handoff: std::env::var_os("PS5_WC_SKIP_WELCOME").is_some(),
+        login_started,
         dmabuf_state: None,
         syncobj_state: None,
         session,
@@ -345,7 +347,13 @@ pub fn run_udev() -> Result<(), String> {
         debug_flags: DebugFlags::empty(),
         keyboards: Vec::new(),
     };
-    let mut state = AnvilState::init(display, event_loop.handle(), data, true);
+    let greeter_handoff = login_started.is_some();
+    let home = if greeter_handoff {
+        crate::home::Home::new_before_catalog()
+    } else {
+        crate::home::Home::new()
+    };
+    let mut state = AnvilState::init_with_home(display, event_loop.handle(), data, true, home);
     state.controller_active = state.backend_data.session.is_active();
 
     /*
@@ -353,6 +361,46 @@ pub fn run_udev() -> Result<(), String> {
      */
     let udev_backend = UdevBackend::new(&state.seat_name)
         .map_err(|err| format!("Could not initialize DRM device discovery: {err}"))?;
+
+    // We try to initialize the primary node before others to make sure
+    // any display only node can fall back to the primary node for rendering
+    let primary_node = primary_gpu
+        .node_with_type(NodeType::Primary)
+        .and_then(|node| node.ok());
+    let primary_device = udev_backend.device_list().find(|(device_id, _)| {
+        primary_node
+            .map(|primary_node| *device_id == primary_node.dev_id())
+            .unwrap_or(false)
+            || *device_id == primary_gpu.dev_id()
+    });
+
+    if let Some((device_id, path)) = primary_device {
+        let node = DrmNode::from_dev_id(device_id)
+            .map_err(|err| format!("Could not open DRM node {device_id}: {err}"))?;
+        state.device_added(node, path)
+            .map_err(|err| format!("Could not initialize graphics on {}: {err}", path.display()))?;
+        // The display GPU can paint before probing a sleeping discrete GPU.
+        state.render_outputs(node);
+    }
+
+    let primary_device_id = primary_device.map(|(device_id, _)| device_id);
+    for (device_id, path) in udev_backend.device_list() {
+        if Some(device_id) == primary_device_id {
+            continue;
+        }
+
+        match DrmNode::from_dev_id(device_id).map_err(DeviceAddError::DrmNode).and_then(|node| {
+            state.device_added(node, path)?;
+            Ok(node)
+        }) {
+            Ok(node) => state.render_outputs(node),
+            Err(err) => error!("Skipping device {device_id}: {err}"),
+        }
+    }
+    state.backend_data.starting = false;
+    if greeter_handoff {
+        state.home.load_catalog();
+    }
 
     /*
      * Initialize libinput backend
@@ -459,47 +507,6 @@ pub fn run_udev() -> Result<(), String> {
         })
         .unwrap();
 
-    // We try to initialize the primary node before others to make sure
-    // any display only node can fall back to the primary node for rendering
-    let primary_node = primary_gpu
-        .node_with_type(NodeType::Primary)
-        .and_then(|node| node.ok());
-    let primary_device = udev_backend.device_list().find(|(device_id, _)| {
-        primary_node
-            .map(|primary_node| *device_id == primary_node.dev_id())
-            .unwrap_or(false)
-            || *device_id == primary_gpu.dev_id()
-    });
-
-    if let Some((device_id, path)) = primary_device {
-        let node = DrmNode::from_dev_id(device_id)
-            .map_err(|err| format!("Could not open DRM node {device_id}: {err}"))?;
-        state.device_added(node, path)
-            .map_err(|err| format!("Could not initialize graphics on {}: {err}", path.display()))?;
-    }
-
-    let primary_device_id = primary_device.map(|(device_id, _)| device_id);
-    for (device_id, path) in udev_backend.device_list() {
-        if Some(device_id) == primary_device_id {
-            continue;
-        }
-
-        if let Err(err) = DrmNode::from_dev_id(device_id)
-            .map_err(DeviceAddError::DrmNode)
-            .and_then(|node| state.device_added(node, path))
-        {
-            error!("Skipping device {device_id}: {err}");
-        }
-    }
-    // Submit the first desktop frame before starting the runtime services,
-    // XWayland and the remaining client graphics protocols.
-    state.backend_data.starting = false;
-    let initial_outputs: Vec<_> = state.space.outputs()
-        .filter_map(|output| output.user_data().get::<UdevOutputId>().copied())
-        .collect();
-    for output in initial_outputs {
-        state.render_surface(output.device_id, output.crtc, state.clock.now());
-    }
     crate::gamepad::install(&state, true);
     let active = state.controller_active;
     crate::home::install_runtime(&mut state, active, true);
@@ -620,6 +627,9 @@ pub fn run_udev() -> Result<(), String> {
      */
     #[cfg(feature = "xwayland")]
     state.start_xwayland();
+    if greeter_handoff {
+        state.home.begin_greeter_entrance();
+    }
 
     /*
      * And run our loop
@@ -889,7 +899,7 @@ impl AnvilState<UdevData> {
         // commit. Reset multi-output layouts so we never leave an unused CRTC
         // showing stale content or have to guess how its connectors are routed.
         let inherited_scanout = self.backend_data.starting
-            && self.backend_data.greeter_handoff
+            && self.backend_data.login_started.is_some()
             && single_active_output(&fd).unwrap_or(false);
         let (drm, notifier) = DrmDevice::new(fd.clone(), !inherited_scanout)
             .map_err(DeviceAddError::DrmDevice)?;
@@ -1451,6 +1461,13 @@ impl AnvilState<UdevData> {
         let schedule_render = match submit_result {
             Ok(user_data) => {
                 if let Some(mut feedback) = user_data.flatten() {
+                    if let Some(start) = self.backend_data.login_started.take() {
+                        eprintln!(
+                            "PS5-WC sign-in: {} first frame at {:.3}s monotonic ({}ms after compositor entry)",
+                            output.name(), clock.as_micros() as f64 / 1_000_000.,
+                            Time::elapsed(&start, clock).as_millis(),
+                        );
+                    }
                     feedback.presented(clock, Refresh::fixed(frame_duration), seq as u64, flags);
                 }
 
