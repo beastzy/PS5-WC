@@ -420,6 +420,17 @@ pub fn run_udev() -> Result<(), String> {
         .insert_source(libinput_backend, move |mut event, _, data| {
             let dh = data.backend_data.dh.clone();
             if let InputEvent::DeviceAdded { device } = &mut event {
+                // libinput reports a nonzero tap finger count for tappable touchpads.
+                if device.config_tap_finger_count() > 0 {
+                    if let Err(error) = device.config_tap_set_enabled(true) {
+                        warn!(device = device.name(), ?error, "Could not enable touchpad tapping");
+                    }
+                    if device.config_scroll_has_natural_scroll() {
+                        if let Err(error) = device.config_scroll_set_natural_scroll_enabled(true) {
+                            warn!(device = device.name(), ?error, "Could not reverse touchpad scrolling");
+                        }
+                    }
+                }
                 if device.has_capability(DeviceCapability::Keyboard) {
                     if let Some(led_state) = data.seat.get_keyboard().map(|keyboard| keyboard.led_state()) {
                         device.led_update(led_state.into());

@@ -4,6 +4,12 @@
     <reuseOutputMode>yes</reuseOutputMode>
     <primarySelection>no</primarySelection>
   </core>
+  <libinput>
+    <device category="touchpad">
+      <naturalScroll>yes</naturalScroll>
+      <tap>yes</tap>
+    </device>
+  </libinput>
   <keyboard>
     <keybind key="W-Return"><action name="None"/></keybind>
   </keyboard>
