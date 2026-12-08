@@ -26,10 +26,11 @@ Rectangle {
     property string profilePortrait: ""
     property Item entryField: password
     property bool keyboardSubmitted: false
+    property bool loginRequested: false
     property bool loginComplete: false
     readonly property bool waylandGreeter: Qt.platform.pluginName === "wayland"
     property bool leftGreeter: false
-    property real loginUiOpacity: loginComplete ? 0 : 1
+    property real loginUiOpacity: busy || loginComplete ? 0 : 1
     property string requestedManager: ""
     property bool changingManager: false
     property string managerMessage: ""
@@ -112,13 +113,23 @@ Rectangle {
 
     function submit() {
         const name = loginName || manual.text.trim()
-        if (!name || busy || sessions.currentIndex < 0) return
+        if (!name || busy || loginComplete || sessions.currentIndex < 0) return
         keyboardSubmitted = keyboard.activeFocus
         if (!keyboardSubmitted) cue("select")
+        loginRequested = false
         busy = true
         error = ""
-        sddm.login(name, password.text, sessions.currentIndex)
+        loginFrameTimeout.start()
+    }
+
+    function requestLogin() {
+        if (!busy || loginRequested) return
+        loginRequested = true
+        loginFrameTimeout.stop()
+        const name = loginName || manual.text.trim()
+        const secret = password.text
         password.clear()
+        sddm.login(name, secret, sessions.currentIndex)
     }
 
     function selectManager(manager) {
@@ -166,7 +177,7 @@ Rectangle {
                 startup.finish(true)
             return
         }
-        if (busy) return
+        if (busy || loginComplete) return
         if (powerMenu.opened) {
             if (action === "back") powerMenu.close()
             if (action === "up" && restart.enabled) restart.forceActiveFocus()
@@ -270,7 +281,21 @@ Rectangle {
         }
     }
     Behavior on loginUiOpacity {
-        NumberAnimation { duration: 150; easing.type: Easing.InOutSine }
+        NumberAnimation { duration: root.busy ? 100 : 150; easing.type: Easing.InOutSine }
+    }
+    Timer {
+        id: loginFrameTimeout
+        // Let sign-in proceed if the greeter stops receiving rendered frames.
+        interval: 250
+        onTriggered: root.requestLogin()
+    }
+    Connections {
+        target: root.busy && !root.loginRequested ? root.Window.window : null
+        function onFrameSwapped() {
+            // The outgoing scanout can outlive the greeter. Present the
+            // wallpaper without sign-in outlines before SDDM can switch VTs.
+            if (root.loginUiOpacity === 0) root.requestLogin()
+        }
     }
     Connections {
         target: root.Window.window
@@ -299,9 +324,6 @@ Rectangle {
     Connections {
         target: sddm
         function onLoginSucceeded() {
-            // Some display servers retain the greeter during the session handoff.
-            // Fade out the sign-in view in place. Switching to the picker here
-            // would reveal its bright selection ring during the fade.
             root.leftGreeter = Qt.application.state !== Qt.ApplicationActive
             root.loginComplete = true
             root.busy = false
@@ -829,7 +851,7 @@ Rectangle {
         width: 342 * root.u
         height: 68 * root.u
         opacity: 0
-        visible: opacity > 0
+        visible: opacity > 0 && !root.busy && !root.loginComplete
         property int percent: 100
         property bool muted: false
         Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
