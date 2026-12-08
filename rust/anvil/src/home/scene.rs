@@ -277,7 +277,8 @@ impl Output<'_> {
             return;
         }
         let at_y = f64::from(region.y) + offset * f64::from(self.width) / DESIGN_WIDTH;
-        let fills_output = opaque && region.width == self.width && region.height == self.height;
+        let covers_edges = region.width == self.width && region.y + region.height == self.height
+            && offset == 0.0;
         self.add_element(
             elements,
             renderer,
@@ -285,7 +286,7 @@ impl Output<'_> {
             (f64::from(region.x), at_y),
             (f64::from(region.width), f64::from(region.height)),
             alpha,
-            fills_output,
+            covers_edges,
             None,
         );
     }
@@ -298,7 +299,7 @@ impl Output<'_> {
         at: (f64, f64),
         extent: (f64, f64),
         alpha: f64,
-        fills_output: bool,
+        covers_edges: bool,
         source: Option<Rectangle<f64, Logical>>,
     ) where
         R: Renderer + ImportAll + ImportMem,
@@ -306,8 +307,8 @@ impl Output<'_> {
     {
         let logical = |pixels: f64| {
             let size = pixels / self.scale;
-            // Round opaque viewport coverage up so fractional scale can't leave a bare edge.
-            if fills_output {
+            // Round viewport-spanning bands up so fractional scale can't leave a seam.
+            if covers_edges {
                 size.ceil() as i32
             } else {
                 (size.round() as i32).max(1)
@@ -694,7 +695,7 @@ impl Scene {
         let blend = if self.outgoing_tile.is_some() { progress } else { 1.0 };
         self.last_blend = blend;
         let opacity = info * blend;
-        let offset = layout.y(27.0) * (1.0 - info);
+        let offset = if control_open { 0.0 } else { layout.y(27.0) * (1.0 - info) };
         let mut details = [None, None, None];
         if let Some((left, top, right, logo)) =
             (opacity > 0.0).then(|| home.info_bounds(layout)).flatten()
@@ -1276,33 +1277,40 @@ mod tests {
 
     #[test]
     fn greeter_entry_shows_the_welcome_wallpaper_before_the_controls() {
+        use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+
         let first = Instant::now();
-        let mut home = Home::new();
-        home.intro.started = Some(first);
+        let ready = first + Duration::from_secs(4);
+        let mut home = Home::new_before_catalog();
         home.intro.done = false;
         home.intro.greeter_entrance = true;
-        let mut scene = Scene::default();
+        let output = Output::new("test".into(), PhysicalProperties {
+            size: (300, 190).into(), subpixel: Subpixel::Unknown, make: String::new(), model: String::new(),
+        });
+        output.change_current_state(Some(Mode { size: (1280, 800).into(), refresh: 120_000 }), None, None, None);
         let mut renderer = PixmanRenderer::new().unwrap();
-        let mut at = |millis| {
-            scene.render(
-                &mut home, &mut renderer, (1280, 800), 1.0,
-                first + Duration::from_millis(millis), "18:48", 0,
-            )
-        };
-
-        let starting = at(0);
+        let mut at = |home: &mut Home, time| home.render(&mut renderer, &output, true, time);
+        let starting = at(&mut home, first);
         assert_eq!(starting.len(), 1);
         assert!(matches!(starting[0], CustomRenderElements::Home(_)));
-        let wallpaper_only = at(60);
+
+        home.load_catalog();
+        home.begin_greeter_entrance(ready);
+        let late_vblank = at(&mut home, first + Duration::from_millis(8));
+        assert_eq!(late_vblank.len(), 1);
+        let wallpaper_only = at(&mut home, ready + Duration::from_millis(60));
         assert_eq!(wallpaper_only.len(), 1);
         assert_eq!(starting[0].id(), wallpaper_only[0].id());
+        assert!(!home.intro.home_cue);
 
-        let carousel = at(700);
+        let carousel = at(&mut home, ready + Duration::from_millis(700));
         assert!(carousel.len() > 1);
         assert_eq!(carousel.last().unwrap().id(), wallpaper_only[0].id());
-        let with_cards = at(2600);
+        assert!(home.intro.home_cue);
+        let with_cards = at(&mut home, ready + Duration::from_millis(2600));
         assert!(with_cards.len() > carousel.len());
         assert_eq!(with_cards.last().unwrap().id(), wallpaper_only[0].id());
+        assert!(home.intro.notices);
     }
 
     #[test]

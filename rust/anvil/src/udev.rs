@@ -628,7 +628,7 @@ pub fn run_udev() -> Result<(), String> {
     #[cfg(feature = "xwayland")]
     state.start_xwayland();
     if greeter_handoff {
-        state.home.begin_greeter_entrance();
+        state.home.begin_greeter_entrance(Instant::now());
     }
 
     /*

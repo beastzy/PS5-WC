@@ -116,23 +116,27 @@ impl Card {
 }
 
 const POWER_ACTIONS: [&str; 4] = ["Log Out", "Shut Down", "Suspend", "Cancel"];
+const CONTROL_CENTER_Y: f64 = 1732.5;
+const CONTROL_ICON_SCALE: f64 = 0.75;
+const CONTROL_FOCUS_RADIUS: f64 = 53.4 * CONTROL_ICON_SCALE;
 
 impl Layout {
     fn control_center(self, index: usize) -> (f64, f64) {
         const PITCH: f64 = 171.6;
         let offset = index as f64 - (CONTROL.len() - 1) as f64 / 2.0;
-        (DESIGN_WIDTH / 2.0 - 1.0 + offset * PITCH, self.y(1675.5))
+        (DESIGN_WIDTH / 2.0 - 1.0 + offset * PITCH, self.y(CONTROL_CENTER_Y))
     }
 
     fn control_cell(self, index: usize) -> Rect {
-        let (x, y) = self.control_center(index);
-        Rect(x - 85.8, y - self.y(90.0), 171.6, self.y(180.0))
+        let (x, _) = self.control_center(index);
+        let top = self.control_top(false);
+        Rect(x - 85.8, top, 171.6, self.height - top)
     }
 
     fn power_item(self, index: usize) -> Rect {
         let s = self.y(86.4);
         let (x, _) = self.control_center(CONTROL.len() - 1);
-        let bottom = self.y(1605.6);
+        let bottom = self.control_top(false) - self.y(8.0);
         Rect(
             x - 187.2,
             bottom - (POWER_ACTIONS.len() - index) as f64 * s,
@@ -145,12 +149,13 @@ impl Layout {
         if power_open {
             self.power_item(0).1 - 2.0
         } else {
-            self.y(1615.0)
+            self.y(CONTROL_CENTER_Y - CONTROL_FOCUS_RADIUS - 4.0)
         }
     }
 
     pub(super) fn control_scrim_top(self) -> f64 {
-        self.control_top(false) - self.y(80.0)
+        // Home's action buttons and achievement summary end at 1685.
+        self.y(1690.0)
     }
 }
 
@@ -271,7 +276,7 @@ impl Home {
     ) -> Result<(), cairo::Error> {
         let top = layout.control_scrim_top();
         let height = layout.height - top;
-        let dock = (layout.control_top(false) - top) / height;
+        let dock = (layout.y(1711.0) - top) / height;
         let gradient = LinearGradient::new(0.0, top, 0.0, layout.height);
         gradient.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
         gradient.add_color_stop_rgba(dock * 0.22, 0.0, 0.0, 0.0, 0.12);
@@ -288,8 +293,8 @@ impl Home {
         cr: &Context,
         layout: Layout,
     ) -> Result<(), cairo::Error> {
-        let side = layout.y(82.5);
-        let radius = layout.y(53.4);
+        let side = layout.y(82.5 * CONTROL_ICON_SCALE);
+        let radius = layout.y(CONTROL_FOCUS_RADIUS);
         for (index, item) in CONTROL.into_iter().enumerate() {
             let (x, y) = layout.control_center(index);
             let selected = index == self.control && !self.music_card_focused();
@@ -304,7 +309,7 @@ impl Home {
                     cr,
                     Rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius),
                     radius,
-                    layout.y(2.1),
+                    layout.y(2.1 * CONTROL_ICON_SCALE),
                 )?;
             }
             let fallback = self.asset(item.icon());

@@ -359,10 +359,11 @@ impl Home {
         }
     }
 
-    pub(crate) fn begin_greeter_entrance(&mut self) {
-        // Start the animation clock after initialization. The early wallpaper
-        // frame may have been on screen while secondary devices were opened.
-        self.intro.started = None;
+    pub(crate) fn begin_greeter_entrance(&mut self, ready_at: Instant) {
+        // The first vblank callback can belong to a wallpaper frame submitted
+        // before initialization finished. Use the current clock as the origin
+        // so catching up to the next vblank cannot consume the entrance.
+        self.intro.started = Some(ready_at);
     }
 
     pub fn changed(&mut self) {
