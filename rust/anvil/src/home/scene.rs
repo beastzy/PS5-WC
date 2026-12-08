@@ -22,6 +22,7 @@ use smithay::{
 use crate::render::CustomRenderElements;
 
 use super::{
+    control::VignetteEdge,
     focus_sheen,
     library::Grid,
     visual::{self, Layout, Rect, DESIGN_WIDTH, SELECTED},
@@ -65,6 +66,7 @@ pub(super) struct Scene {
     control: Option<Layer>,
     control_panel: Option<Layer>,
     control_scrim: Option<Layer>,
+    control_vignette: [Option<Layer>; VignetteEdge::ALL.len()],
     launch_cover: Option<Layer>,
     panels: Option<Layer>,
     hub_background: Option<Layer>,
@@ -553,6 +555,22 @@ impl Scene {
                 0.0,
                 |cr| home.paint_control_scrim(cr, layout),
             );
+            // Cache only the perimeter so the clear center needs no blending.
+            for (slot, edge) in self.control_vignette.iter_mut().zip(VignetteEdge::ALL) {
+                let Rect(x, y, w, h) = edge.bounds(layout);
+                output.add(
+                    &mut elements,
+                    renderer,
+                    slot,
+                    output.region(x, y, x + w, y + h),
+                    2,
+                    false,
+                    Revision::fixed(0, 0),
+                    progress,
+                    0.0,
+                    |cr| edge.paint(cr, layout),
+                );
+            }
             if !home.visible {
                 return elements;
             }

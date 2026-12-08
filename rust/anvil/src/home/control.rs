@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use cairo::{Context, Extend, LinearGradient};
+use cairo::{Context, Extend, LinearGradient, RadialGradient};
 use smithay::input::keyboard::Keysym;
 
 use super::{
@@ -120,6 +120,63 @@ const CONTROL_CENTER_Y: f64 = 1732.5;
 const CONTROL_ICON_SCALE: f64 = 0.75;
 const CONTROL_FOCUS_RADIUS: f64 = 53.4 * CONTROL_ICON_SCALE;
 const CONTROL_SCRIM_HEIGHT: f64 = 110.0 * 1.15;
+
+#[derive(Clone, Copy)]
+pub(super) enum VignetteEdge {
+    Top,
+    Left,
+    Right,
+}
+
+impl VignetteEdge {
+    pub(super) const ALL: [Self; 3] = [Self::Top, Self::Left, Self::Right];
+
+    pub(super) fn bounds(self, layout: Layout) -> Rect {
+        let side = DESIGN_WIDTH * 0.08;
+        match self {
+            Self::Top => Rect(0.0, 0.0, DESIGN_WIDTH, layout.height * 0.065),
+            Self::Left => Rect(0.0, 0.0, side, layout.height),
+            Self::Right => Rect(DESIGN_WIDTH - side, 0.0, side, layout.height),
+        }
+    }
+
+    pub(super) fn paint(self, cr: &Context, layout: Layout) -> Result<(), cairo::Error> {
+        let Rect(x, y, width, height) = self.bounds(layout);
+        let (gradient, opacity) = match self {
+            Self::Top => (LinearGradient::new(0.0, 0.0, 0.0, height), 0.29),
+            Self::Left => (LinearGradient::new(0.0, 0.0, width, 0.0), 0.40),
+            Self::Right => (LinearGradient::new(x + width, 0.0, x, 0.0), 0.40),
+        };
+        gradient.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, opacity);
+        gradient.add_color_stop_rgba(0.32, 0.0, 0.0, 0.0, opacity * 0.65);
+        gradient.add_color_stop_rgba(0.70, 0.0, 0.0, 0.0, opacity * 0.13);
+        gradient.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+        cr.set_source(&gradient)?;
+        cr.rectangle(x, y, width, height);
+        cr.fill()?;
+
+        let corner_x = match self {
+            Self::Top => return Ok(()),
+            Self::Left => 0.0,
+            Self::Right => DESIGN_WIDTH,
+        };
+        let corner = RadialGradient::new(0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+        corner.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.35);
+        corner.add_color_stop_rgba(0.45, 0.0, 0.0, 0.0, 0.23);
+        corner.add_color_stop_rgba(0.8, 0.0, 0.0, 0.0, 0.04);
+        corner.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+        for corner_y in [0.0, layout.height] {
+            cr.save()?;
+            cr.translate(corner_x, corner_y);
+            cr.scale(width, layout.height * 0.15);
+            cr.set_source(&corner)?;
+            cr.arc(0.0, 0.0, 1.0, 0.0, std::f64::consts::TAU);
+            cr.fill()?;
+            cr.restore()?;
+        }
+        Ok(())
+    }
+}
 
 impl Layout {
     fn control_center(self, index: usize) -> (f64, f64) {

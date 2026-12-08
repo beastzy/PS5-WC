@@ -40,7 +40,7 @@ pub(crate) use services::VolumeKey;
 use crate::{state::Backend, AnvilState};
 
 use audio::{Audio, Cue};
-use control::CONTROL;
+use control::{VignetteEdge, CONTROL};
 use intro::{Intro, Phase};
 use native::{load_art, IconTheme};
 use scene::Scene;
@@ -1538,6 +1538,9 @@ impl Home {
         } else {
             self.paint_full(&cr, layout, &time, Instant::now())?;
             if view == "control" {
+                for edge in VignetteEdge::ALL {
+                    edge.paint(&cr, layout)?;
+                }
                 self.paint_control_scrim(&cr, layout)?;
                 self.paint_control(&cr, layout)?;
             }
