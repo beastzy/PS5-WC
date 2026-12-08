@@ -903,6 +903,10 @@ impl Home {
         self.intro.phase(now)
     }
 
+    pub(crate) fn greeter_entrance_active(&self) -> bool {
+        self.intro.greeter_entrance && !self.intro.done
+    }
+
     fn advance_intro(&mut self, now: Instant) {
         if self.intro.greeter_waiting_for_audio {
             let ready_at = self.intro.started.unwrap_or(now);

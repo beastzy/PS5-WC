@@ -17,8 +17,6 @@ use crate::{
     shell::WindowRenderElement,
     state::{DndIcon, SurfaceDmabufFeedback},
 };
-#[cfg(feature = "renderer_sync")]
-use smithay::backend::drm::compositor::PrimaryPlaneElement;
 #[cfg(feature = "egl")]
 use smithay::backend::renderer::ImportEgl;
 #[cfg(feature = "debug")]
@@ -32,7 +30,7 @@ use smithay::{
             Fourcc, Modifier,
         },
         drm::{
-            compositor::{DrmCompositor, FrameFlags},
+            compositor::{DrmCompositor, FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
             CreateDrmNodeError, DrmAccessError, DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata,
@@ -46,6 +44,7 @@ use smithay::{
             element::{memory::MemoryRenderBuffer, AsRenderElements, RenderElementStates},
             gles::GlesRenderer,
             multigpu::{gbm::GbmGlesBackend, GpuManager, MultiRenderer},
+            sync::Interrupted,
             DebugFlags, ImportDma, ImportMemWl,
         },
         session::{
@@ -1688,6 +1687,8 @@ impl AnvilState<UdevData> {
         });
 
         let primary_output = self.space.outputs().next() == Some(&output);
+        let greeter_entrance =
+            self.backend_data.login_started.is_some() || self.home.greeter_entrance_active();
         let home = self
             .home
             .render(&mut renderer, &output, primary_output, animation_time);
@@ -1704,6 +1705,7 @@ impl AnvilState<UdevData> {
             self.show_window_preview,
             home,
             self.home.cover_underlay(),
+            greeter_entrance,
             primary_output.then_some(&mut self.capture),
             animation_time,
         );
@@ -1751,6 +1753,10 @@ impl AnvilState<UdevData> {
                         Some(DrmError::DeviceInactive) => false,
                         Some(DrmError::Access(DrmAccessError { source, .. })) => {
                             source.kind() == io::ErrorKind::PermissionDenied
+                        }
+                        _ if err.is::<Interrupted>() => {
+                            surface.drm_output.reset_buffers();
+                            true
                         }
                         _ => false,
                     },
@@ -1849,6 +1855,7 @@ fn render_surface<'a>(
     show_window_preview: bool,
     home: Vec<CustomRenderElements<UdevRenderer<'a>>>,
     cover_underlay: bool,
+    greeter_entrance: bool,
     capture: Option<&mut crate::capture::Capture>,
     presentation: Instant,
 ) -> Result<(bool, RenderElementStates), SwapBuffersError> {
@@ -1942,7 +1949,9 @@ fn render_surface<'a>(
         cover_underlay,
     );
 
-    let frame_mode = if surface.disable_direct_scanout {
+    // Keep a single display plane through the handoff and entrance animation.
+    // The cursor, if moved during sign-in, is composited into that same plane.
+    let frame_mode = if greeter_entrance || surface.disable_direct_scanout {
         FrameFlags::empty()
     } else {
         FrameFlags::DEFAULT
@@ -1953,10 +1962,22 @@ fn render_surface<'a>(
         surface.capture_target.clear();
         surface.capture_downsample.clear();
     }
+    let first_greeter_frame = greeter_entrance && surface.last_presentation_time.is_none();
     let (rendered, states) = surface
         .drm_output
         .render_frame(renderer, &elements, clear_color, frame_mode)
         .map(|render_frame_result| {
+            // Wait for the first desktop buffer before handing it to KMS.
+            // Later frames can use display fences when the driver supports them.
+            if !render_frame_result.is_empty
+                && (first_greeter_frame
+                    || render_frame_result.needs_sync()
+                    || cfg!(feature = "renderer_sync"))
+            {
+                if let PrimaryPlaneElement::Swapchain(element) = &render_frame_result.primary_element {
+                    element.sync.wait()?;
+                }
+            }
             let capture = capture.and_then(|capture| {
                 capture.needed(output, !render_frame_result.is_empty, presentation).then_some(capture)
             });
@@ -1996,11 +2017,7 @@ fn render_surface<'a>(
                     }
                 }
             }
-            #[cfg(feature = "renderer_sync")]
-            if let PrimaryPlaneElement::Swapchain(element) = render_frame_result.primary_element {
-                element.sync.wait();
-            }
-            (!render_frame_result.is_empty, render_frame_result.states)
+            Ok((!render_frame_result.is_empty, render_frame_result.states))
         })
         .map_err(|err| match err {
             smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => {
@@ -2010,7 +2027,8 @@ fn render_surface<'a>(
                 OutputDamageTrackerError::Rendering(err),
             ) => SwapBuffersError::from(err),
             _ => unreachable!(),
-        })?;
+        })?
+        .map_err(|err: Interrupted| SwapBuffersError::TemporaryFailure(Box::new(err)))?;
 
     update_primary_scanout_output(space, output, dnd_icon, cursor_status, &states);
 
